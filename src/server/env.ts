@@ -1,0 +1,52 @@
+import "server-only";
+import { z } from "zod";
+
+/**
+ * Server environment, validated once on first use.
+ * Parsing is lazy so `next build` works in CI without runtime secrets;
+ * a missing variable fails loudly the first time a request needs it.
+ */
+const booleanFlag = z
+  .enum(["true", "false", "1", "0"])
+  .optional()
+  .transform((v) => v === "true" || v === "1");
+
+export const serverEnvSchema = z.object({
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  APP_URL: z.url().default("http://127.0.0.1:3000"),
+
+  DATABASE_URL: z.string().min(1),
+
+  NEXT_PUBLIC_SUPABASE_URL: z.url(),
+  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: z.string().min(1),
+  /** Service-role ("secret") key. Server only: bypasses Supabase RLS. */
+  SUPABASE_SECRET_KEY: z.string().min(1),
+  SUPABASE_STORAGE_BUCKET: z.string().min(1).default("documents"),
+
+  /** Shared secret Vercel Cron sends as a Bearer token. */
+  CRON_SECRET: z.string().min(32).optional(),
+  /** Key for HMAC-hashing national ID numbers. */
+  NIN_HASH_SECRET: z.string().min(32).optional(),
+
+  RESEND_API_KEY: z.string().optional(),
+  EMAIL_FROM: z.string().default("LifeCore Annuities <no-reply@lifecore.example>"),
+
+  /** Feature flag: rising (escalating) income option in quotes. */
+  FEATURE_INCOME_ESCALATION: booleanFlag,
+});
+
+export type ServerEnv = z.infer<typeof serverEnvSchema>;
+
+let cached: ServerEnv | undefined;
+
+export function env(): ServerEnv {
+  if (!cached) {
+    const parsed = serverEnvSchema.safeParse(process.env);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((i) => `  - ${i.path.join(".")}: ${i.message}`);
+      throw new Error(`Invalid server environment:\n${issues.join("\n")}`);
+    }
+    cached = parsed.data;
+  }
+  return cached;
+}

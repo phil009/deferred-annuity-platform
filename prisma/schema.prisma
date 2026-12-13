@@ -1,0 +1,459 @@
+// LifeCore Annuities — data model.
+// Source: FigJam "Annuity Platform – Data Model" (ERD), extended for the job queue,
+// notifications, documents, outbox events and status history.
+//
+// Conventions
+// - Money is stored in integer minor units (kobo) as BIGINT. Never floats.
+// - Rates and percentages are stored in basis points (1% = 100 bps).
+// - Tables and columns are snake_case in Postgres; models are PascalCase in TypeScript.
+// - Row level security (deny-all for the anon/authenticated roles) and audit-log
+//   immutability are added with hand-written SQL in the migrations.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum Role {
+  CUSTOMER
+  OPERATIONS_OFFICER
+  ADMIN
+
+  @@map("role")
+}
+
+enum KycStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+
+  @@map("kyc_status")
+}
+
+/// Quoted → Pending Payment → Active (Accumulating) → Payout Active ⇄ Payout Suspended → Terminated
+enum PolicyStatus {
+  QUOTED
+  PENDING_PAYMENT
+  ACTIVE_ACCUMULATING
+  PAYOUT_ACTIVE
+  PAYOUT_SUSPENDED
+  TERMINATED
+
+  @@map("policy_status")
+}
+
+enum TerminationReason {
+  DEATH
+  CANCELLED_UNPAID
+
+  @@map("termination_reason")
+}
+
+enum ContributionType {
+  LUMP_SUM
+  MONTHLY
+
+  @@map("contribution_type")
+}
+
+enum ContributionStatus {
+  SCHEDULED
+  PROCESSING
+  PAID
+  FAILED // failed, retry scheduled
+  MISSED // retries exhausted
+  CANCELLED
+
+  @@map("contribution_status")
+}
+
+enum PayoutStatus {
+  PENDING
+  PROCESSING
+  PAID
+  FAILED
+  CANCELLED
+
+  @@map("payout_status")
+}
+
+enum ProofOfLifeStatus {
+  DUE
+  SUBMITTED
+  APPROVED
+  REJECTED
+  MISSED
+
+  @@map("proof_of_life_status")
+}
+
+enum DocumentType {
+  SELFIE
+  ID_DOCUMENT
+  DEATH_CERTIFICATE
+
+  @@map("document_type")
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED // will be retried
+  DEAD // attempts exhausted
+
+  @@map("job_status")
+}
+
+// ───────────────────────────── Identity ─────────────────────────────
+
+/// One row per Supabase Auth user. `id` equals auth.users.id.
+/// The role lives here, not in the JWT's user_metadata, which users can edit.
+model User {
+  id        String   @id @db.Uuid
+  email     String   @unique
+  role      Role     @default(CUSTOMER)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  customer              Customer?
+  auditEntries          AuditLog[]
+  notifications         Notification[]
+  reviewedProofOfLife   ProofOfLifeCheck[] @relation("ProofOfLifeReviewer")
+  uploadedDocuments     Document[]
+  policyStatusChanges   PolicyStatusHistory[]
+  deathReportsRecorded  Policy[]           @relation("DeathReportedBy")
+
+  @@map("users")
+}
+
+model Customer {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  userId      String    @unique @map("user_id") @db.Uuid
+  fullName    String    @map("full_name")
+  dateOfBirth DateTime  @map("date_of_birth") @db.Date
+  phone       String
+  addressLine String    @map("address_line")
+  city        String
+  state       String
+  /// HMAC-SHA256 of the National Identification Number (NIN): lets us detect duplicates without storing it.
+  ninHash     String    @unique @map("nin_hash")
+  ninLast4    String    @map("nin_last4") @db.Char(4)
+  kycStatus   KycStatus @default(PENDING) @map("kyc_status")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  policies  Policy[]
+  quotes    Quote[]
+  documents Document[]
+
+  @@map("customers")
+}
+
+// ───────────────────────────── Pricing ─────────────────────────────
+
+/// Guaranteed growth rates, versioned by effective date. A policy locks in the rate at purchase.
+model Rate {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  productCode        String    @map("product_code")
+  guaranteedRateBps  Int       @map("guaranteed_rate_bps")
+  effectiveFrom      DateTime  @map("effective_from") @db.Timestamptz(3)
+  effectiveTo        DateTime? @map("effective_to") @db.Timestamptz(3)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([productCode, effectiveFrom])
+  @@map("rates")
+}
+
+model Quote {
+  id                          String   @id @default(uuid(7)) @db.Uuid
+  customerId                  String?  @map("customer_id") @db.Uuid
+  dateOfBirth                 DateTime @map("date_of_birth") @db.Date
+  lumpSumMinor                BigInt   @map("lump_sum_minor")
+  monthlyContributionMinor    BigInt   @map("monthly_contribution_minor")
+  payoutStartDate             DateTime @map("payout_start_date") @db.Date
+  guaranteedRateBps           Int      @map("guaranteed_rate_bps")
+  incomeEscalationBps         Int      @default(0) @map("income_escalation_bps")
+  projectedFundMinor          BigInt   @map("projected_fund_minor")
+  projectedMonthlyIncomeMinor BigInt   @map("projected_monthly_income_minor")
+  mortalityTable              String   @map("mortality_table")
+  expiresAt                   DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt                   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  customer Customer? @relation(fields: [customerId], references: [id])
+  policy   Policy?
+
+  @@map("quotes")
+}
+
+// ───────────────────────────── Policy ─────────────────────────────
+
+model Policy {
+  id                       String             @id @default(uuid(7)) @db.Uuid
+  policyNumber             String             @unique @map("policy_number")
+  customerId               String             @map("customer_id") @db.Uuid
+  quoteId                  String?            @unique @map("quote_id") @db.Uuid
+  productType              String             @default("DEFERRED_ANNUITY") @map("product_type")
+  status                   PolicyStatus       @default(QUOTED)
+  lumpSumMinor             BigInt             @map("lump_sum_minor")
+  monthlyContributionMinor BigInt             @map("monthly_contribution_minor")
+  guaranteedRateBps        Int                @map("guaranteed_rate_bps")
+  incomeEscalationBps      Int                @default(0) @map("income_escalation_bps")
+  payoutStartDate          DateTime           @map("payout_start_date") @db.Date
+  /// Day of month (1–28) that monthly contributions are collected.
+  contributionDay          Int                @map("contribution_day")
+  activatedAt              DateTime?          @map("activated_at") @db.Timestamptz(3)
+  payoutStartedAt          DateTime?          @map("payout_started_at") @db.Timestamptz(3)
+  terminatedAt             DateTime?          @map("terminated_at") @db.Timestamptz(3)
+  terminationReason        TerminationReason? @map("termination_reason")
+  dateOfDeath              DateTime?          @map("date_of_death") @db.Date
+  deathReportedById        String?            @map("death_reported_by_id") @db.Uuid
+  /// Optimistic-locking counter, incremented on every status change.
+  version                  Int                @default(0)
+  createdAt                DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  customer         Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  quote            Quote?                @relation(fields: [quoteId], references: [id])
+  deathReportedBy  User?                 @relation("DeathReportedBy", fields: [deathReportedById], references: [id])
+  beneficiaries    Beneficiary[]
+  contributions    Contribution[]
+  payoutSchedule   PayoutSchedule?
+  payouts          Payout[]
+  proofOfLife      ProofOfLifeCheck[]
+  documents        Document[]
+  statusHistory    PolicyStatusHistory[]
+
+  @@index([customerId])
+  @@index([status])
+  @@map("policies")
+}
+
+model PolicyStatusHistory {
+  id         String        @id @default(uuid(7)) @db.Uuid
+  policyId   String        @map("policy_id") @db.Uuid
+  fromStatus PolicyStatus? @map("from_status")
+  toStatus   PolicyStatus  @map("to_status")
+  reason     String
+  /// Null when the change was made by the system (a scheduled job).
+  actorId    String?       @map("actor_id") @db.Uuid
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  policy Policy @relation(fields: [policyId], references: [id], onDelete: Restrict)
+  actor  User?  @relation(fields: [actorId], references: [id])
+
+  @@index([policyId, createdAt])
+  @@map("policy_status_history")
+}
+
+model Beneficiary {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  policyId     String   @map("policy_id") @db.Uuid
+  fullName     String   @map("full_name")
+  relationship String
+  phone        String?
+  /// Share of the benefit in basis points; a policy's shares sum to 10,000.
+  shareBps     Int      @map("share_bps")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  policy Policy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+
+  @@index([policyId])
+  @@map("beneficiaries")
+}
+
+// ───────────────────────────── Money movement ─────────────────────────────
+
+model Contribution {
+  id                String             @id @default(uuid(7)) @db.Uuid
+  policyId          String             @map("policy_id") @db.Uuid
+  type              ContributionType
+  amountMinor       BigInt             @map("amount_minor")
+  dueDate           DateTime           @map("due_date") @db.Date
+  status            ContributionStatus @default(SCHEDULED)
+  attemptCount      Int                @default(0) @map("attempt_count")
+  nextAttemptAt     DateTime?          @map("next_attempt_at") @db.Timestamptz(3)
+  /// e.g. contribution:{policyId}:2027-03 or contribution:{policyId}:initial
+  idempotencyKey    String             @unique @map("idempotency_key")
+  providerReference String?            @map("provider_reference")
+  failureReason     String?            @map("failure_reason")
+  paidAt            DateTime?          @map("paid_at") @db.Timestamptz(3)
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  policy Policy @relation(fields: [policyId], references: [id], onDelete: Restrict)
+
+  @@index([status, nextAttemptAt])
+  @@index([policyId, dueDate])
+  @@map("contributions")
+}
+
+model PayoutSchedule {
+  id                     String   @id @default(uuid(7)) @db.Uuid
+  policyId               String   @unique @map("policy_id") @db.Uuid
+  fundAtPayoutStartMinor BigInt   @map("fund_at_payout_start_minor")
+  monthlyAmountMinor     BigInt   @map("monthly_amount_minor")
+  incomeEscalationBps    Int      @default(0) @map("income_escalation_bps")
+  frequency              String   @default("MONTHLY")
+  firstPaymentDate       DateTime @map("first_payment_date") @db.Date
+  mortalityTable         String   @map("mortality_table")
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  policy Policy @relation(fields: [policyId], references: [id], onDelete: Restrict)
+
+  @@map("payout_schedules")
+}
+
+model Payout {
+  id                String       @id @default(uuid(7)) @db.Uuid
+  policyId          String       @map("policy_id") @db.Uuid
+  /// Set when the payout settles a claim; claims live in the separate Claims System, so there is no FK.
+  claimId           String?      @map("claim_id") @db.Uuid
+  /// First day of the month this payout covers.
+  periodStart       DateTime     @map("period_start") @db.Date
+  amountMinor       BigInt       @map("amount_minor")
+  /// payout:{policyId}:{YYYY-MM}. The unique constraint is what makes double payment impossible.
+  idempotencyKey    String       @unique @map("idempotency_key")
+  status            PayoutStatus @default(PENDING)
+  attemptCount      Int          @default(0) @map("attempt_count")
+  providerReference String?      @map("provider_reference")
+  failureReason     String?      @map("failure_reason")
+  paidAt            DateTime?    @map("paid_at") @db.Timestamptz(3)
+  createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  policy Policy @relation(fields: [policyId], references: [id], onDelete: Restrict)
+
+  @@unique([policyId, periodStart])
+  @@index([status])
+  @@map("payouts")
+}
+
+// ───────────────────────────── Proof of life & documents ─────────────────────────────
+
+model ProofOfLifeCheck {
+  id           String            @id @default(uuid(7)) @db.Uuid
+  policyId     String            @map("policy_id") @db.Uuid
+  dueDate      DateTime          @map("due_date") @db.Date
+  graceEndsOn  DateTime          @map("grace_ends_on") @db.Date
+  status       ProofOfLifeStatus @default(DUE)
+  submittedAt  DateTime?         @map("submitted_at") @db.Timestamptz(3)
+  reviewedById String?           @map("reviewed_by_id") @db.Uuid
+  reviewedAt   DateTime?         @map("reviewed_at") @db.Timestamptz(3)
+  reviewNote   String?           @map("review_note")
+  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  policy     Policy     @relation(fields: [policyId], references: [id], onDelete: Restrict)
+  reviewedBy User?      @relation("ProofOfLifeReviewer", fields: [reviewedById], references: [id])
+  documents  Document[]
+
+  @@unique([policyId, dueDate])
+  @@index([status, graceEndsOn])
+  @@map("proof_of_life_checks")
+}
+
+/// Metadata for a file in the private Supabase Storage bucket. Files are only served through short-lived signed URLs.
+model Document {
+  id                 String       @id @default(uuid(7)) @db.Uuid
+  customerId         String       @map("customer_id") @db.Uuid
+  policyId           String?      @map("policy_id") @db.Uuid
+  proofOfLifeCheckId String?      @map("proof_of_life_check_id") @db.Uuid
+  type               DocumentType
+  storageKey         String       @unique @map("storage_key")
+  mimeType           String       @map("mime_type")
+  sizeBytes          Int          @map("size_bytes")
+  sha256             String       @db.Char(64)
+  uploadedById       String       @map("uploaded_by_id") @db.Uuid
+  createdAt          DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  customer         Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  policy           Policy?           @relation(fields: [policyId], references: [id])
+  proofOfLifeCheck ProofOfLifeCheck? @relation(fields: [proofOfLifeCheckId], references: [id])
+  uploadedBy       User              @relation(fields: [uploadedById], references: [id])
+
+  @@index([proofOfLifeCheckId])
+  @@map("documents")
+}
+
+// ───────────────────────────── Audit, events, jobs, notifications ─────────────────────────────
+
+/// Append-only: a database trigger rejects UPDATE and DELETE.
+model AuditLog {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  /// Null when the action was taken by the system (a scheduled job).
+  actorId    String?  @map("actor_id") @db.Uuid
+  actorRole  Role?    @map("actor_role")
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String   @map("entity_id")
+  metadata   Json     @default("{}")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  actor User? @relation(fields: [actorId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([actorId])
+  @@index([createdAt])
+  @@map("audit_log")
+}
+
+/// Transactional outbox for integration events (e.g. ClaimRaised for the Claims System).
+model DomainEvent {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  type          String
+  aggregateType String    @map("aggregate_type")
+  aggregateId   String    @map("aggregate_id")
+  payload       Json
+  occurredAt    DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(3)
+
+  @@index([publishedAt])
+  @@index([aggregateType, aggregateId])
+  @@map("domain_events")
+}
+
+/// Job queue processed by Vercel Cron. Workers claim rows with FOR UPDATE SKIP LOCKED.
+model Job {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  type        String
+  payload     Json      @default("{}")
+  status      JobStatus @default(PENDING)
+  runAt       DateTime  @default(now()) @map("run_at") @db.Timestamptz(3)
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(5) @map("max_attempts")
+  /// Prevents the scheduler from enqueuing the same unit of work twice.
+  dedupeKey   String?   @unique @map("dedupe_key")
+  lockedAt    DateTime? @map("locked_at") @db.Timestamptz(3)
+  lockedBy    String?   @map("locked_by")
+  lastError   String?   @map("last_error")
+  completedAt DateTime? @map("completed_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([status, runAt])
+  @@map("jobs")
+}
+
+model Notification {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  type      String
+  title     String
+  body      String
+  readAt    DateTime? @map("read_at") @db.Timestamptz(3)
+  emailedAt DateTime? @map("emailed_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@map("notifications")
+}
