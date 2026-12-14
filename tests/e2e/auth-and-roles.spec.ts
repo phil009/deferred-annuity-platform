@@ -19,7 +19,8 @@ test.describe("authentication and role-based access", () => {
     await page.getByRole("button", { name: "Create account" }).click();
 
     await expect(page).toHaveURL(/\/dashboard$/);
-    await expect(page.getByText(`Signed in as ${email}`)).toBeVisible();
+    await expect(page.getByText("You have no policies yet.")).toBeVisible();
+    await expect(page.getByText(email)).toBeVisible(); // shown in the header
   });
 
   test("a customer cannot open the operations or admin areas", async ({ page }) => {

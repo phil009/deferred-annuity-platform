@@ -12,8 +12,14 @@ export default function HomePage() {
         </p>
         <div className="flex gap-3">
           <Link
-            href="/signup"
+            href="/quote"
             className="rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-800"
+          >
+            Get a quote
+          </Link>
+          <Link
+            href="/signup"
+            className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
           >
             Create an account
           </Link>

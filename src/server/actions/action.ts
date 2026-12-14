@@ -30,7 +30,10 @@ export async function runAction<S extends z.ZodType, T>(
   try {
     return { status: "success", data: await work(parsed.data) };
   } catch (e) {
-    if (isAppError(e)) return { status: "error", message: e.message };
+    if (isAppError(e)) {
+      const fieldErrors = e.details?.fieldErrors as Record<string, string[] | undefined> | undefined;
+      return { status: "error", message: e.message, ...(fieldErrors ? { fieldErrors } : {}) };
+    }
     console.error(e);
     return { status: "error", message: "Something went wrong. Please try again." };
   }

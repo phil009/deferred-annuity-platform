@@ -1,10 +1,20 @@
 import type { AuditRepository } from "./audit-repository";
+import type { ContributionRepository } from "./contribution-repository";
+import type { CustomerRepository } from "./customer-repository";
+import type { NotificationRepository } from "./notification-repository";
+import type { PolicyRepository } from "./policy-repository";
+import type { RateRepository } from "./rate-repository";
 import type { UserRepository } from "./user-repository";
 
 /** Every repository a service can use. Grows phase by phase. */
 export interface Repositories {
   users: UserRepository;
   audit: AuditRepository;
+  customers: CustomerRepository;
+  rates: RateRepository;
+  policies: PolicyRepository;
+  contributions: ContributionRepository;
+  notifications: NotificationRepository;
 }
 
 /**

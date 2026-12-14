@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-const PROTECTED_PREFIXES = ["/dashboard", "/policies", "/ops", "/admin"];
+const PROTECTED_PREFIXES = ["/dashboard", "/buy", "/policies", "/ops", "/admin"];
 
 /**
  * Runs before every page request:

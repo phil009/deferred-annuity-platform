@@ -13,7 +13,10 @@ export async function signUpAction(_prev: ActionState<{ redirectTo: string | nul
   const result = await runAction(signUpSchema, formData, ({ email, password }) =>
     services.auth.signUp({ email, password, appUrl: env().APP_URL }),
   );
-  if (result.status === "success" && result.data.redirectTo) redirect(result.data.redirectTo);
+  if (result.status === "success" && result.data.redirectTo) {
+    // Back to where they were heading (e.g. applying for a quoted plan), if it is a safe local path.
+    redirect(safeRedirectPath(formData.get("next"), result.data.redirectTo));
+  }
   return result;
 }
 

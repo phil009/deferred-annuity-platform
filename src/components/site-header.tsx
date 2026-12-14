@@ -25,6 +25,9 @@ async function UserNav() {
   if (!user) {
     return (
       <nav className="flex gap-4 text-sm">
+        <Link href="/quote" className="text-slate-700 hover:text-teal-800">
+          Get a quote
+        </Link>
         <Link href="/login" className="text-slate-700 hover:text-teal-800">
           Sign in
         </Link>

@@ -14,12 +14,6 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
         <Suspense fallback={<Skeleton />}>
           <LoginFormWithNext searchParams={searchParams} />
         </Suspense>
-        <p className="mt-4 text-sm text-slate-600">
-          New to LifeCore?{" "}
-          <Link href="/signup" className="text-teal-700 underline">
-            Create an account
-          </Link>
-        </p>
       </Card>
     </div>
   );
@@ -28,5 +22,19 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
 async function LoginFormWithNext({ searchParams }: { searchParams: PageProps<"/login">["searchParams"] }) {
   const { next } = await searchParams;
   // `next` is validated again on the server (safeRedirectPath) before any redirect.
-  return <LoginForm next={typeof next === "string" ? next : undefined} />;
+  const safeNext = typeof next === "string" ? next : undefined;
+  return (
+    <>
+      <LoginForm next={safeNext} />
+      <p className="mt-4 text-sm text-slate-600">
+        New to LifeCore?{" "}
+        <Link
+          href={safeNext ? `/signup?next=${encodeURIComponent(safeNext)}` : "/signup"}
+          className="text-teal-700 underline"
+        >
+          Create an account
+        </Link>
+      </p>
+    </>
+  );
 }

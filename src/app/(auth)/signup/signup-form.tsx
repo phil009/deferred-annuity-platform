@@ -4,7 +4,7 @@ import { useActionState } from "react";
 import { Alert, Button, Field } from "@/components/ui";
 import { signUpAction } from "@/server/actions/auth-actions";
 
-export function SignUpForm() {
+export function SignUpForm({ next }: { next?: string }) {
   const [state, action, pending] = useActionState(signUpAction, { status: "idle" });
   const fieldErrors = state.status === "error" ? state.fieldErrors : undefined;
 
@@ -15,6 +15,7 @@ export function SignUpForm() {
   return (
     <form action={action} className="space-y-4" noValidate>
       {state.status === "error" && <Alert tone="error">{state.message}</Alert>}
+      {next && <input type="hidden" name="next" value={next} />}
       <Field label="Email" name="email" type="email" autoComplete="email" required errors={fieldErrors?.email} />
       <Field
         label="Password"
