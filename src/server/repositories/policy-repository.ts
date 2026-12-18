@@ -33,6 +33,8 @@ export interface PolicyRecord {
   payoutStartDate: IsoDate;
   contributionDay: number;
   activatedAt: Date | null;
+  /** Token for the recurring payment mandate. Never sent to the browser. */
+  paymentMethodToken: string | null;
   version: number;
   createdAt: Date;
   quote: QuoteSnapshot | null;
@@ -80,6 +82,8 @@ export interface PolicyRepository {
   countOpenApplications(customerId: string): Promise<number>;
   /** Returns null when the version no longer matches: someone else changed the policy first. */
   changeStatus(change: StatusChange): Promise<PolicyRecord | null>;
+  setPaymentMethod(id: string, token: string): Promise<void>;
+  listByStatus(status: PolicyStatus, take: number): Promise<PolicyRecord[]>;
 }
 
 const include = {
@@ -111,6 +115,7 @@ type Row = {
   payoutStartDate: Date;
   contributionDay: number;
   activatedAt: Date | null;
+  paymentMethodToken: string | null;
   version: number;
   createdAt: Date;
   quote: {
@@ -137,6 +142,7 @@ function toRecord(row: Row): PolicyRecord {
     payoutStartDate: utcToIsoDate(row.payoutStartDate),
     contributionDay: row.contributionDay,
     activatedAt: row.activatedAt,
+    paymentMethodToken: row.paymentMethodToken,
     version: row.version,
     createdAt: row.createdAt,
     quote: row.quote && {
@@ -229,6 +235,15 @@ export function prismaPolicyRepository(client: DbClient): PolicyRepository {
       });
       const row = await client.policy.findUniqueOrThrow({ where: { id: change.id }, include });
       return toRecord(row);
+    },
+
+    async setPaymentMethod(id, token) {
+      await client.policy.update({ where: { id }, data: { paymentMethodToken: token } });
+    },
+
+    async listByStatus(status, take) {
+      const rows = await client.policy.findMany({ where: { status }, include, orderBy: { createdAt: "asc" }, take });
+      return rows.map(toRecord);
     },
   };
 }

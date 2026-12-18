@@ -4,6 +4,7 @@ import { prismaAuditRepository } from "./audit-repository";
 import { prismaContributionRepository } from "./contribution-repository";
 import { prismaCustomerRepository } from "./customer-repository";
 import type { Repositories, UnitOfWork } from "./index";
+import { prismaJobRepository } from "./job-repository";
 import { prismaNotificationRepository } from "./notification-repository";
 import { prismaPolicyRepository } from "./policy-repository";
 import { prismaRateRepository } from "./rate-repository";
@@ -18,6 +19,7 @@ export function prismaRepositories(client: DbClient): Repositories {
     policies: prismaPolicyRepository(client),
     contributions: prismaContributionRepository(client),
     notifications: prismaNotificationRepository(client),
+    jobs: prismaJobRepository(client),
   };
 }
 

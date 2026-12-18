@@ -8,6 +8,7 @@ import { InMemoryStore, inMemoryUnitOfWork } from "../repositories/in-memory";
 import { createPolicyService } from "./policy-service";
 import {
   MAX_OPEN_APPLICATIONS,
+  STALE_PROCESSING_MS,
   createPurchaseService,
   type ApplicationInput,
   type PurchaseDeps,
@@ -71,6 +72,7 @@ function build(overrides: Partial<PurchaseDeps> = {}) {
 
 beforeEach(() => {
   store = new InMemoryStore();
+  store.clock = () => now;
   store.rates.push({
     id: "rate-1",
     productCode: "DEFERRED_ANNUITY",
@@ -314,19 +316,46 @@ describe("payInitial", () => {
     ]);
   });
 
-  it("marks the attempt failed, without charging, when the provider is unreachable", async () => {
-    build({
-      payments: {
-        charge: async () => {
-          throw new Error("ECONNRESET");
-        },
+  it("treats a provider timeout as an unknown outcome, not a failure, and never pays twice", async () => {
+    // The provider takes the money but the response is lost on the way back.
+    const lossy: PaymentGateway = {
+      charge: async (req) => {
+        await gateway.charge(req);
+        throw new Error("ETIMEDOUT");
       },
-    });
+    };
+    build({ payments: lossy });
     const { policy, me } = await activePolicy();
+
     const e = await errorOf(service.payInitial(me, policy.id, MOCK_TOKENS.success));
-    expect(e.code).toBe("PAYMENT_FAILED");
-    expect([...store.contributions.values()].every((c) => c.status === "FAILED")).toBe(true);
-    expect(store.policies.get(policy.id)?.status).toBe("PENDING_PAYMENT");
+    expect(e.code).toBe("UNAVAILABLE");
+    expect(e.message).toMatch(/do not pay again/);
+    // Still in flight: the customer cannot start a second charge with a new key.
+    expect([...store.contributions.values()].every((c) => c.status === "PROCESSING")).toBe(true);
+    expect((await errorOf(service.payInitial(me, policy.id, MOCK_TOKENS.success))).code).toBe("CONFLICT");
+    expect(store.audit.at(-1)?.action).toBe("payment.outcome_unknown");
+
+    // Reconciliation waits until the attempt is clearly abandoned…
+    build({ payments: gateway });
+    expect(await service.reconcileInitialPayment(policy.id)).toBeNull();
+
+    // …then repeats the same request: the provider replays the original success.
+    now = new Date(NOW.getTime() + STALE_PROCESSING_MS + 1);
+    store.clock = () => now;
+    const active = await service.reconcileInitialPayment(policy.id);
+    expect(active?.status).toBe("ACTIVE_ACCUMULATING");
+    expect(gateway.charges).toHaveLength(1);
+    expect(store.audit.slice(-2).map((a) => [a.action, a.actorId])).toEqual([
+      ["payment.succeeded", null],
+      ["policy.activated", null],
+    ]);
+    expect(store.notifications.at(-1)?.userId).toBe(ada.id);
+  });
+
+  it("reconciliation does nothing for a policy that is not stuck", async () => {
+    const { policy } = await activePolicy();
+    expect(await service.reconcileInitialPayment(policy.id)).toBeNull();
+    expect(gateway.charges).toHaveLength(0);
   });
 
   it("refuses to take payment before the quote is accepted", async () => {
@@ -347,7 +376,7 @@ describe("payInitial", () => {
 
 describe("policy reads", () => {
   it("lets the owner and staff read a policy, and hides it from other customers", async () => {
-    const reads = createPolicyService({ uow: inMemoryUnitOfWork(store) });
+    const reads = createPolicyService({ uow: inMemoryUnitOfWork(store), clock: () => now });
     const { policy, me } = await activePolicy();
     await service.submitApplication(bayo, { ...application, kyc: { ...application.kyc!, nin: "98765432109" } });
     const other = await signedIn(bayo);
@@ -357,7 +386,7 @@ describe("policy reads", () => {
     expect((await errorOf(reads.getDetail(other, policy.id))).code).toBe("NOT_FOUND");
     expect((await errorOf(reads.getDetail(null, policy.id))).code).toBe("UNAUTHENTICATED");
 
-    expect((await reads.listMine(me)).map((p) => p.id)).toEqual([policy.id]);
+    expect((await reads.listMine(me)).map((p) => [p.policy.id, p.outlook])).toEqual([[policy.id, null]]); // not paid yet
     expect(await reads.listMine(ada)).toEqual([]); // no profile id on this session yet
   });
 });

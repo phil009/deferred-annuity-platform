@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  addDays,
+  daysBetween,
+  withDay,
   addMonths,
   compareDates,
   firstOfNextMonth,
@@ -62,4 +65,21 @@ describe("todayInLagos", () => {
     expect(todayInLagos(new Date("2026-12-13T23:30:00Z"))).toBe("2026-12-14");
     expect(todayInLagos(new Date("2026-12-13T22:59:59Z"))).toBe("2026-12-13");
   });
+});
+
+describe("addDays and daysBetween", () => {
+  it("adds days across month and year ends", () => {
+    expect(addDays("2026-12-30", 3)).toBe("2027-01-02");
+    expect(addDays("2028-02-28", 1)).toBe("2028-02-29");
+    expect(addDays("2027-01-02", -3)).toBe("2026-12-30");
+  });
+  it("counts days between dates", () => {
+    expect(daysBetween("2026-12-13", "2026-12-16")).toBe(3);
+    expect(daysBetween("2026-12-16", "2026-12-13")).toBe(-3);
+    expect(daysBetween("2026-12-31", "2027-01-01")).toBe(1);
+  });
+});
+
+describe("withDay", () => {
+  it("sets the day of the month", () => expect(withDay("2027-02-14", 5)).toBe("2027-02-05"));
 });

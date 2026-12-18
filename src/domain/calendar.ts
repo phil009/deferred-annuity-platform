@@ -89,3 +89,20 @@ export function isoDateToUtc(date: IsoDate): Date {
 export function utcToIsoDate(date: Date): IsoDate {
   return date.toISOString().slice(0, 10);
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function addDays(date: IsoDate, days: number): IsoDate {
+  return utcToIsoDate(new Date(isoDateToUtc(date).getTime() + days * DAY_MS));
+}
+
+/** Calendar days from `from` to `to` (negative if `to` is earlier). */
+export function daysBetween(from: IsoDate, to: IsoDate): number {
+  return Math.round((isoDateToUtc(to).getTime() - isoDateToUtc(from).getTime()) / DAY_MS);
+}
+
+/** The same month with a different day. The caller keeps the day valid (1–28 always is). */
+export function withDay(date: IsoDate, day: number): IsoDate {
+  const [y, m] = parts(date);
+  return format(y, m, Math.min(day, daysInMonth(y, m)));
+}

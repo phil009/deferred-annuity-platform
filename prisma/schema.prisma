@@ -215,6 +215,9 @@ model Policy {
   terminationReason        TerminationReason? @map("termination_reason")
   dateOfDeath              DateTime?          @map("date_of_death") @db.Date
   deathReportedById        String?            @map("death_reported_by_id") @db.Uuid
+  /// Opaque token for the customer's recurring payment mandate, from the provider's hosted checkout.
+  /// Never card details.
+  paymentMethodToken       String?            @map("payment_method_token")
   /// Optimistic-locking counter, incremented on every status change.
   version                  Int                @default(0)
   createdAt                DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -285,12 +288,15 @@ model Contribution {
   providerReference String?            @map("provider_reference")
   failureReason     String?            @map("failure_reason")
   paidAt            DateTime?          @map("paid_at") @db.Timestamptz(3)
+  /// Set when the "payment due soon" reminder is sent, so it is sent once.
+  reminderSentAt    DateTime?          @map("reminder_sent_at") @db.Timestamptz(3)
   createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   policy Policy @relation(fields: [policyId], references: [id], onDelete: Restrict)
 
   @@index([status, nextAttemptAt])
+  @@index([status, dueDate])
   @@index([policyId, dueDate])
   @@map("contributions")
 }

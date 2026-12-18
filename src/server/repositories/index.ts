@@ -1,6 +1,7 @@
 import type { AuditRepository } from "./audit-repository";
 import type { ContributionRepository } from "./contribution-repository";
 import type { CustomerRepository } from "./customer-repository";
+import type { JobRepository } from "./job-repository";
 import type { NotificationRepository } from "./notification-repository";
 import type { PolicyRepository } from "./policy-repository";
 import type { RateRepository } from "./rate-repository";
@@ -15,6 +16,7 @@ export interface Repositories {
   policies: PolicyRepository;
   contributions: ContributionRepository;
   notifications: NotificationRepository;
+  jobs: JobRepository;
 }
 
 /**

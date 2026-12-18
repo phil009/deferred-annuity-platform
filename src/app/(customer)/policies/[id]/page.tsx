@@ -4,10 +4,13 @@ import { Suspense } from "react";
 import { ILLUSTRATION_NOTE, QuoteFigures, StatusBadge } from "@/components/quote-figures";
 import { Alert, Card, PageHeading, Skeleton } from "@/components/ui";
 import { formatNaira } from "@/domain/money";
+import { isLive } from "@/domain/policy/status";
 import { getCurrentUser } from "@/server/auth/session";
 import { services } from "@/server/container";
 import { isAppError } from "@/server/errors";
 import type { PolicyDetail } from "@/server/services/policy-service";
+import { formatDate, Row } from "./format";
+import { PolicyDashboard } from "./policy-dashboard";
 import { AcceptQuoteForm, MockCheckout } from "./policy-actions";
 
 export const metadata: Metadata = { title: "Policy" };
@@ -38,10 +41,6 @@ async function PolicyContent({ params }: { params: PageProps<"/policies/[id]">["
   }
   const { policy, contributions } = detail;
   const isOwner = user.customerId !== null && user.customerId === policy.customerId;
-  const due = contributions.filter((c) => c.status === "SCHEDULED" || c.status === "FAILED");
-  const dueMinor = due.reduce((sum, c) => sum + c.amountMinor, 0);
-  const lastFailure = contributions.find((c) => c.status === "FAILED")?.failureReason;
-  const paidMinor = contributions.filter((c) => c.status === "PAID").reduce((sum, c) => sum + c.amountMinor, 0);
 
   return (
     <div className="space-y-6">
@@ -52,13 +51,32 @@ async function PolicyContent({ params }: { params: PageProps<"/policies/[id]">["
         </div>
       </div>
 
-      {policy.status === "ACTIVE_ACCUMULATING" && (
-        <Alert tone="success">
-          Your policy is active. We received {formatNaira(paidMinor)} and your fund is now growing at a guaranteed{" "}
-          {(policy.guaranteedRateBps / 100).toFixed(2)}% a year.
-        </Alert>
+      {isLive(policy.status) && detail.outlook ? (
+        <PolicyDashboard detail={detail} isOwner={isOwner} />
+      ) : (
+        <BeforeActivation detail={detail} isOwner={isOwner} contributions={contributions} />
       )}
+    </div>
+  );
+}
 
+function BeforeActivation({
+  detail,
+  isOwner,
+  contributions,
+}: {
+  detail: PolicyDetail;
+  isOwner: boolean;
+  contributions: PolicyDetail["contributions"];
+}) {
+  const { policy } = detail;
+  const due = contributions.filter((c) => c.status === "SCHEDULED" || c.status === "FAILED");
+  const dueMinor = due.reduce((sum, c) => sum + c.amountMinor, 0);
+  const lastFailure = contributions.find((c) => c.status === "FAILED")?.failureReason;
+  const inFlight = contributions.some((c) => c.status === "PROCESSING");
+
+  return (
+    <>
       <Card title={policy.status === "QUOTED" ? "Your confirmed price" : "Your plan"}>
         <div className="space-y-4">
           {policy.quote && (
@@ -105,30 +123,26 @@ async function PolicyContent({ params }: { params: PageProps<"/policies/[id]">["
       {isOwner && policy.status === "PENDING_PAYMENT" && (
         <Card title="First payment">
           <div className="space-y-4">
-            {lastFailure && (
-              <Alert tone="error">Your last payment attempt failed: {lastFailure}. You can try again.</Alert>
+            {inFlight ? (
+              <Alert tone="info">
+                We are confirming your payment with the provider. Please do not pay again: this page will update once it
+                is confirmed.
+              </Alert>
+            ) : (
+              <>
+                {lastFailure && (
+                  <Alert tone="error">Your last payment attempt failed: {lastFailure}. You can try again.</Alert>
+                )}
+                <p className="text-sm text-slate-700">
+                  Amount due today: <strong>{formatNaira(dueMinor)}</strong>
+                  {due.length > 1 ? " (your lump sum and first monthly contribution)" : ""}.
+                </p>
+                <MockCheckout policyId={policy.id} amountLabel={formatNaira(dueMinor)} />
+              </>
             )}
-            <p className="text-sm text-slate-700">
-              Amount due today: <strong>{formatNaira(dueMinor)}</strong>
-              {due.length > 1 ? " (your lump sum and first monthly contribution)" : ""}.
-            </p>
-            <MockCheckout policyId={policy.id} amountLabel={formatNaira(dueMinor)} />
           </div>
         </Card>
       )}
-    </div>
+    </>
   );
-}
-
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex justify-between gap-4 border-b border-slate-100 py-1.5 sm:block">
-      <dt className="text-slate-500">{label}</dt>
-      <dd className="text-right font-medium text-slate-900 sm:text-left">{value}</dd>
-    </div>
-  );
-}
-
-function formatDate(iso: string) {
-  return new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-NG", { dateStyle: "long", timeZone: "UTC" });
 }

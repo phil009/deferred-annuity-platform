@@ -5,6 +5,7 @@ import { StatusBadge } from "@/components/quote-figures";
 import { Card, PageHeading, Skeleton } from "@/components/ui";
 import { formatNaira } from "@/domain/money";
 import { requirePagePermission } from "@/server/auth/session";
+import { markNotificationsReadAction } from "@/server/actions/contribution-actions";
 import { services } from "@/server/container";
 
 export const metadata: Metadata = { title: "My policies" };
@@ -47,24 +48,91 @@ async function DashboardContent() {
   }
 
   return (
-    <ul className="space-y-3">
-      {policies.map((p) => (
-        <li key={p.id}>
-          <Link
-            href={`/policies/${p.id}`}
-            className="block rounded-lg border border-slate-200 bg-white p-4 shadow-sm hover:border-teal-600"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-slate-900">{p.policyNumber}</span>
-              <StatusBadge status={p.status} />
-            </div>
-            <p className="mt-1 text-sm text-slate-600">
-              {p.quote ? `Projected income ${formatNaira(p.quote.projectedMonthlyIncomeMinor)} a month` : ""} · income
-              starts {p.payoutStartDate}
-            </p>
-          </Link>
-        </li>
-      ))}
-    </ul>
+    <div className="grid gap-6 lg:grid-cols-3">
+      <ul className="space-y-3 lg:col-span-2" aria-label="Your policies">
+        {policies.map(({ policy: p, outlook }) => (
+          <li key={p.id}>
+            <Link
+              href={`/policies/${p.id}`}
+              className="block rounded-lg border border-slate-200 bg-white p-4 shadow-sm hover:border-teal-600"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">{p.policyNumber}</span>
+                <StatusBadge status={p.status} />
+              </div>
+              {outlook ? (
+                <dl className="mt-3 grid grid-cols-3 gap-2 text-sm">
+                  <Stat label="Paid in" value={formatNaira(outlook.paidInMinor, { wholeNaira: true })} />
+                  <Stat label="Fund value" value={formatNaira(outlook.fundValueMinor, { wholeNaira: true })} />
+                  <Stat
+                    label="Projected income"
+                    value={`${formatNaira(outlook.projectedMonthlyIncomeMinor, { wholeNaira: true })}/mo`}
+                  />
+                </dl>
+              ) : (
+                <p className="mt-1 text-sm text-slate-600">
+                  {p.status === "QUOTED" ? "Review and accept your quote" : "Awaiting your first payment"} · income
+                  starts {p.payoutStartDate}
+                </p>
+              )}
+            </Link>
+          </li>
+        ))}
+      </ul>
+      <Suspense fallback={<Skeleton label="Loading notifications…" />}>
+        <Notifications />
+      </Suspense>
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <dt className="text-xs text-slate-500">{label}</dt>
+      <dd className="font-semibold text-slate-900 tabular-nums">{value}</dd>
+    </div>
+  );
+}
+
+async function Notifications() {
+  const user = await requirePagePermission("policy:read:own", "/dashboard");
+  const { items, unread } = await services.notifications.recent(user, 6);
+  return (
+    <Card title={unread ? `Notifications (${unread} new)` : "Notifications"}>
+      {items.length === 0 ? (
+        <p className="text-sm text-slate-600">Nothing yet.</p>
+      ) : (
+        <>
+          <ul className="space-y-3 text-sm">
+            {items.map((n) => (
+              <li key={n.id} className={n.readAt ? "text-slate-500" : ""}>
+                <p className="font-medium text-slate-900">
+                  {!n.readAt && (
+                    <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-teal-600" aria-label="New" />
+                  )}
+                  {n.title}
+                </p>
+                <p>{n.body}</p>
+                <p className="text-xs text-slate-400">
+                  {n.createdAt.toLocaleString("en-NG", {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                    timeZone: "Africa/Lagos",
+                  })}
+                </p>
+              </li>
+            ))}
+          </ul>
+          {unread > 0 && (
+            <form action={markNotificationsReadAction} className="mt-4">
+              <button type="submit" className="text-sm text-teal-700 underline">
+                Mark all as read
+              </button>
+            </form>
+          )}
+        </>
+      )}
+    </Card>
   );
 }

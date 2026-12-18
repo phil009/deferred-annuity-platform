@@ -4,7 +4,10 @@ import { newPolicyNumber } from "./ids";
 import { mockKycVerifier, ninHasher } from "./kyc/kyc-verifier";
 import { MockPaymentGateway } from "./payments/mock-payment-gateway";
 import { prismaUnitOfWork } from "./repositories/prisma-unit-of-work";
+import { createDailyRun } from "./jobs/daily-run";
 import { createAuthService } from "./services/auth-service";
+import { createContributionService } from "./services/contribution-service";
+import { createNotificationService } from "./services/notification-service";
 import { createPolicyService } from "./services/policy-service";
 import type { Features } from "./services/pricing";
 import { createPurchaseService } from "./services/purchase-service";
@@ -21,22 +24,30 @@ import { supabaseAuthProvider } from "./supabase/supabase-auth-provider";
  * module during `next build` does not require runtime secrets.
  */
 const clock = () => new Date();
+/** One gateway for every payment path, so its idempotency memory is shared. */
+const payments = new MockPaymentGateway();
 const features = (): Features => ({ incomeEscalation: env().FEATURE_INCOME_ESCALATION });
+
+const purchase = createPurchaseService({
+  uow: prismaUnitOfWork,
+  clock,
+  features,
+  payments,
+  kyc: mockKycVerifier,
+  hashNin: (nin) => ninHasher(env().NIN_HASH_SECRET)(nin),
+  newPolicyNumber,
+});
+const contributions = createContributionService({ uow: prismaUnitOfWork, clock, payments });
 
 export const services = {
   auth: createAuthService({ provider: supabaseAuthProvider, uow: prismaUnitOfWork }),
   userAdmin: createUserAdminService({ uow: prismaUnitOfWork }),
   quotes: createQuoteService({ uow: prismaUnitOfWork, clock, features }),
-  policies: createPolicyService({ uow: prismaUnitOfWork }),
-  purchase: createPurchaseService({
-    uow: prismaUnitOfWork,
-    clock,
-    features,
-    payments: new MockPaymentGateway(),
-    kyc: mockKycVerifier,
-    hashNin: (nin) => ninHasher(env().NIN_HASH_SECRET)(nin),
-    newPolicyNumber,
-  }),
+  policies: createPolicyService({ uow: prismaUnitOfWork, clock }),
+  notifications: createNotificationService({ uow: prismaUnitOfWork, clock }),
+  purchase,
+  contributions,
+  dailyRun: createDailyRun({ uow: prismaUnitOfWork, clock, contributions, purchase }),
 };
 
 export { features };

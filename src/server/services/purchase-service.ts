@@ -2,7 +2,7 @@ import { todayInLagos, type IsoDate } from "@/domain/calendar";
 import { formatNaira, type Kobo } from "@/domain/money";
 import { PRODUCT } from "@/domain/annuity/product";
 import { assertPermission, type CurrentUser } from "../auth/guards";
-import { AppError, notFound, validationError } from "../errors";
+import { AppError, isAppError, notFound, validationError } from "../errors";
 import type { KycVerifier } from "../kyc/kyc-verifier";
 import type { ChargeResult, PaymentGateway } from "../payments/payment-gateway";
 import type { Repositories, UnitOfWork } from "../repositories";
@@ -40,6 +40,11 @@ export interface PurchaseService {
   acceptQuote(actor: CurrentUser | null, policyId: string): Promise<PolicyRecord>;
   /** Collects the first payment: Pending Payment → Active (Accumulating). */
   payInitial(actor: CurrentUser | null, policyId: string, paymentMethodToken: string): Promise<PolicyRecord>;
+  /**
+   * System job: finishes a first payment whose outcome was unknown (provider timeout, crash)
+   * by repeating the same charge request. Returns the policy if it was activated.
+   */
+  reconcileInitialPayment(policyId: string): Promise<PolicyRecord | null>;
 }
 
 export interface PurchaseDeps {
@@ -246,6 +251,8 @@ export function createPurchaseService(deps: PurchaseDeps): PurchaseService {
         if (due.length === 0 || claimed !== due.length) {
           throw new AppError("CONFLICT", "A payment for this policy is already being processed.");
         }
+        // Kept before charging, so a payment with an unknown outcome can be resumed with it.
+        await repos.policies.setPaymentMethod(policy.id, paymentMethodToken);
         return {
           kind: "claimed",
           policy,
@@ -256,92 +263,155 @@ export function createPurchaseService(deps: PurchaseDeps): PurchaseService {
       });
       if (claim.kind === "already_paid") return claim.policy; // paying again is harmless
 
-      // 2. Charge outside any transaction: a slow provider must not hold database locks.
-      //    The key is unique per attempt, so the provider replays rather than repeats a retried request.
-      const idempotencyKey = `payment:${policyId}:initial:${claim.attempt}`;
-      let result: ChargeResult;
-      try {
-        result = await deps.payments.charge({
-          idempotencyKey,
-          amountMinor: claim.amountMinor,
-          currency: "NGN",
-          paymentMethodToken,
-          description: `First payment for policy ${claim.policy.policyNumber}`,
-        });
-      } catch (error) {
-        await deps.uow(async (repos) => {
-          await repos.contributions.markFailed(claim.ids, "Payment provider error");
-          await repos.audit.append({
-            actorId: actor.id,
-            actorRole: actor.role,
-            action: "payment.error",
-            entityType: "policy",
-            entityId: policyId,
-            metadata: { idempotencyKey, amountMinor: claim.amountMinor },
-          });
-        });
-        console.error("payment provider error", error);
-        throw new AppError("PAYMENT_FAILED", "We could not reach the payment provider. You have not been charged.");
-      }
+      return chargeInitial(
+        deps,
+        { ...claim, paymentMethodToken },
+        { id: actor.id, role: actor.role, userId: actor.id },
+      );
+    },
 
-      // 3. Record the outcome.
-      if (result.status === "declined") {
-        await deps.uow(async (repos) => {
-          await repos.contributions.markFailed(claim.ids, result.reason);
-          await repos.audit.append({
-            actorId: actor.id,
-            actorRole: actor.role,
-            action: "payment.declined",
-            entityType: "policy",
-            entityId: policyId,
-            metadata: { idempotencyKey, amountMinor: claim.amountMinor, reason: result.reason },
-          });
-        });
-        throw new AppError("PAYMENT_FAILED", `Your payment was declined (${result.reason}). You can try again.`);
-      }
-
-      return deps.uow(async (repos) => {
-        const paidAt = deps.clock();
-        await repos.contributions.markPaid(claim.ids, { providerReference: result.providerReference, paidAt });
-        const activated = await repos.policies.changeStatus({
-          id: policyId,
-          expectedVersion: claim.policy.version,
-          from: "PENDING_PAYMENT",
-          to: "ACTIVE_ACCUMULATING",
-          reason: "First payment received",
-          actorId: actor.id,
-          activatedAt: paidAt,
-        });
-        if (!activated) {
-          // Money was taken but the policy changed underneath us: leave it for operations to reconcile.
-          throw new AppError("CONFLICT", "Your payment was received but your policy needs a manual check.");
+    async reconcileInitialPayment(policyId) {
+      const now = deps.clock();
+      const claim = await deps.uow(async (repos) => {
+        const policy = await repos.policies.findById(policyId);
+        if (!policy || policy.status !== "PENDING_PAYMENT" || !policy.paymentMethodToken) return null;
+        const stuck = (await repos.contributions.listByPolicy(policyId)).filter((c) => c.status === "PROCESSING");
+        if (stuck.length === 0) return null;
+        const staleBefore = new Date(now.getTime() - STALE_PROCESSING_MS);
+        for (const c of stuck) {
+          if (!(await repos.contributions.reclaimStale(c.id, staleBefore))) return null; // still in flight
         }
-        await repos.audit.append({
-          actorId: actor.id,
-          actorRole: actor.role,
-          action: "payment.succeeded",
-          entityType: "policy",
-          entityId: policyId,
-          metadata: { idempotencyKey, amountMinor: claim.amountMinor, providerReference: result.providerReference },
-        });
-        await repos.audit.append({
-          actorId: actor.id,
-          actorRole: actor.role,
-          action: "policy.activated",
-          entityType: "policy",
-          entityId: policyId,
-          metadata: { from: "PENDING_PAYMENT", to: "ACTIVE_ACCUMULATING" },
-        });
-        await repos.notifications.create({
-          userId: actor.id,
-          type: "policy.activated",
-          title: `Policy ${activated.policyNumber} is active`,
-          body: `We received your payment of ${formatNaira(claim.amountMinor)}. Your plan is now growing at a guaranteed ${(activated.guaranteedRateBps / 100).toFixed(2)}% a year.`,
-        });
-        return activated;
+        const customer = await repos.customers.findById(policy.customerId);
+        return {
+          policy,
+          ids: stuck.map((c) => c.id),
+          amountMinor: stuck.reduce((sum, c) => sum + c.amountMinor, 0),
+          // The same attempt number, so the same idempotency key: the provider replays its answer.
+          attempt: Math.max(...stuck.map((c) => c.attemptCount)),
+          paymentMethodToken: policy.paymentMethodToken,
+          userId: customer!.userId,
+        };
       });
+      if (!claim) return null;
+      try {
+        return await chargeInitial(deps, claim, { id: null, role: null, userId: claim.userId });
+      } catch (e) {
+        if (isAppError(e) && e.code === "PAYMENT_FAILED") return null; // declined: recorded, customer can retry
+        throw e;
+      }
     },
   };
+}
+
+/** Stuck in PROCESSING this long means the request that started the charge has died. */
+export const STALE_PROCESSING_MS = 15 * 60 * 1000;
+
+interface InitialClaim {
+  policy: PolicyRecord;
+  ids: string[];
+  amountMinor: Kobo;
+  attempt: number;
+  paymentMethodToken: string;
+}
+
+/**
+ * Charges the claimed first payment and records the outcome. The charge runs outside any
+ * transaction, so a slow provider cannot hold database locks.
+ */
+async function chargeInitial(
+  deps: PurchaseDeps,
+  claim: InitialClaim,
+  actor: { id: string | null; role: CurrentUser["role"] | null; userId: string },
+): Promise<PolicyRecord> {
+  const policyId = claim.policy.id;
+  // Unique per attempt: a retry after a decline is a new charge, a resumed attempt is the same one.
+  const idempotencyKey = `payment:${policyId}:initial:${claim.attempt}`;
+
+  let result: ChargeResult;
+  try {
+    result = await deps.payments.charge({
+      idempotencyKey,
+      amountMinor: claim.amountMinor,
+      currency: "NGN",
+      paymentMethodToken: claim.paymentMethodToken,
+      description: `First payment for policy ${claim.policy.policyNumber}`,
+    });
+  } catch (error) {
+    // The provider may or may not have taken the money. Treating this as a failure and retrying
+    // with a new key could charge twice, so the contributions stay PROCESSING and a
+    // reconciliation job repeats this exact request (same key) later.
+    await deps.uow((repos) =>
+      repos.audit.append({
+        actorId: actor.id,
+        actorRole: actor.role,
+        action: "payment.outcome_unknown",
+        entityType: "policy",
+        entityId: policyId,
+        metadata: { idempotencyKey, amountMinor: claim.amountMinor },
+      }),
+    );
+    console.error("payment provider error", error);
+    throw new AppError(
+      "UNAVAILABLE",
+      "We could not confirm your payment with the provider. Please do not pay again: we will check and update your policy shortly.",
+    );
+  }
+
+  if (result.status === "declined") {
+    await deps.uow(async (repos) => {
+      await repos.contributions.markFailed(claim.ids, result.reason);
+      await repos.audit.append({
+        actorId: actor.id,
+        actorRole: actor.role,
+        action: "payment.declined",
+        entityType: "policy",
+        entityId: policyId,
+        metadata: { idempotencyKey, amountMinor: claim.amountMinor, reason: result.reason },
+      });
+    });
+    throw new AppError("PAYMENT_FAILED", `Your payment was declined (${result.reason}). You can try again.`);
+  }
+
+  return deps.uow(async (repos) => {
+    const paidAt = deps.clock();
+    await repos.contributions.markPaid(claim.ids, { providerReference: result.providerReference, paidAt });
+    const activated = await repos.policies.changeStatus({
+      id: policyId,
+      expectedVersion: claim.policy.version,
+      from: "PENDING_PAYMENT",
+      to: "ACTIVE_ACCUMULATING",
+      reason: "First payment received",
+      actorId: actor.id,
+      activatedAt: paidAt,
+    });
+    if (!activated) {
+      // Money was taken but the policy changed underneath us: leave it for operations to reconcile.
+      throw new AppError("CONFLICT", "Your payment was received but your policy needs a manual check.");
+    }
+    await repos.audit.append({
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: "payment.succeeded",
+      entityType: "policy",
+      entityId: policyId,
+      metadata: { idempotencyKey, amountMinor: claim.amountMinor, providerReference: result.providerReference },
+    });
+    await repos.audit.append({
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: "policy.activated",
+      entityType: "policy",
+      entityId: policyId,
+      metadata: { from: "PENDING_PAYMENT", to: "ACTIVE_ACCUMULATING" },
+    });
+    await repos.notifications.create({
+      userId: actor.userId,
+      type: "policy.activated",
+      title: `Policy ${activated.policyNumber} is active`,
+      body: `We received your payment of ${formatNaira(claim.amountMinor)}. Your plan is now growing at a guaranteed ${(activated.guaranteedRateBps / 100).toFixed(2)}% a year.`,
+    });
+    return activated;
+  });
 }
 
 async function createCustomer(
