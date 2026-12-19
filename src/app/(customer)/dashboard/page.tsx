@@ -60,7 +60,9 @@ async function DashboardContent() {
                 <span className="font-semibold text-slate-900">{p.policyNumber}</span>
                 <StatusBadge status={p.status} />
               </div>
-              {income ? (
+              {p.status === "TERMINATED" ? (
+                <p className="mt-1 text-sm text-slate-600">This policy has ended.</p>
+              ) : income ? (
                 <dl className="mt-3 grid grid-cols-3 gap-2 text-sm">
                   <Stat label="Monthly income" value={formatNaira(income.next.amountMinor, { wholeNaira: true })} />
                   <Stat label="Received" value={formatNaira(income.receivedMinor, { wholeNaira: true })} />

@@ -8,7 +8,9 @@ import { prismaUnitOfWork } from "./repositories/prisma-unit-of-work";
 import { createDailyRun } from "./jobs/daily-run";
 import { createAuthService } from "./services/auth-service";
 import { createContributionService } from "./services/contribution-service";
+import { createDeathService } from "./services/death-service";
 import { createNotificationService } from "./services/notification-service";
+import { createOperationsService } from "./services/operations-service";
 import { createPayoutService } from "./services/payout-service";
 import { createPolicyService } from "./services/policy-service";
 import type { Features } from "./services/pricing";
@@ -51,6 +53,8 @@ export const services = {
   quotes: createQuoteService({ uow: prismaUnitOfWork, clock, features }),
   policies: createPolicyService({ uow: prismaUnitOfWork, clock }),
   notifications: createNotificationService({ uow: prismaUnitOfWork, clock }),
+  deaths: createDeathService({ uow: prismaUnitOfWork, clock }),
+  operations: createOperationsService({ uow: prismaUnitOfWork }),
   purchase,
   contributions,
   payouts,

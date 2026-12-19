@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { POLICY_STATUSES, canTransition, isLive, nextStatuses, type PolicyStatus } from "./status";
+import { POLICY_STATUSES, assertTransition, canTransition, isLive, nextStatuses, type PolicyStatus } from "./status";
 
 describe("policy status machine", () => {
   it.each<[PolicyStatus, PolicyStatus]>([
@@ -25,6 +25,11 @@ describe("policy status machine", () => {
     ["QUOTED", "QUOTED"],
   ])("refuses %s → %s", (from, to) => {
     expect(canTransition(from, to)).toBe(false);
+  });
+
+  it("throws on an illegal change, so a caller cannot ignore it", () => {
+    expect(() => assertTransition("TERMINATED", "PAYOUT_ACTIVE")).toThrow(/illegal/);
+    expect(() => assertTransition("PAYOUT_ACTIVE", "TERMINATED")).not.toThrow();
   });
 
   it("treats Terminated as final", () => {

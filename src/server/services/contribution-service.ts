@@ -10,6 +10,7 @@ import type { UnitOfWork } from "../repositories";
 import type { ContributionRecord } from "../repositories/contribution-repository";
 import type { PolicyRecord } from "../repositories/policy-repository";
 import { formatDay, ownerUserId, policiesByStatus } from "./batch";
+import { settledAfterTermination } from "./late-settlement";
 import { STALE_PROCESSING_MS } from "./purchase-service";
 
 export type CollectOutcome = "paid" | "failed" | "missed" | "skipped" | "cancelled";
@@ -49,7 +50,9 @@ export function createContributionService(deps: ContributionDeps): ContributionS
       }
       if (!c || !policy) return { outcome: "skipped" } as const;
 
-      if (policy.status !== "ACTIVE_ACCUMULATING") {
+      // An unanswered charge is followed up even after the policy has ended: the money may have been taken.
+      const unanswered = c.status === "PROCESSING" && policy.activatedAt !== null;
+      if (policy.status !== "ACTIVE_ACCUMULATING" && !unanswered) {
         // First payments belong to the checkout; anything else can no longer be collected.
         if (policy.status === "PENDING_PAYMENT" || policy.status === "QUOTED") return { outcome: "skipped" } as const;
         const cancelled = await repos.contributions.cancelOpen(policy.id, "Policy is no longer accumulating");
@@ -133,6 +136,12 @@ export function createContributionService(deps: ContributionDeps): ContributionS
 
     const outcome = await deps.uow(async (repos): Promise<CollectOutcome> => {
       const at = deps.clock();
+      const policyEnded = await settledAfterTermination(repos, policy.id, {
+        kind: "contribution",
+        paymentIds: [c.id],
+        amountMinor: c.amountMinor,
+        outcome: result.status === "succeeded" ? "paid" : "failed",
+      });
       if (result.status === "succeeded") {
         await repos.contributions.markPaid([c.id], { providerReference: result.providerReference, paidAt: at });
         await repos.audit.append({
@@ -143,6 +152,7 @@ export function createContributionService(deps: ContributionDeps): ContributionS
           entityId: c.id,
           metadata: { policyId: policy.id, amountMinor: c.amountMinor, dueDate: c.dueDate, attempt, idempotencyKey },
         });
+        if (policyEnded) return "paid";
         await repos.notifications.create({
           userId,
           type: "contribution.paid",
@@ -152,6 +162,19 @@ export function createContributionService(deps: ContributionDeps): ContributionS
         return "paid";
       }
 
+      if (policyEnded) {
+        await repos.contributions.markFailed([c.id], result.reason);
+        await repos.contributions.cancelOpen(policy.id, result.reason);
+        await repos.audit.append({
+          actorId,
+          actorRole,
+          action: "contribution.failed",
+          entityType: "contribution",
+          entityId: c.id,
+          metadata: { policyId: policy.id, attempt, reason: result.reason, idempotencyKey },
+        });
+        return "cancelled";
+      }
       const next = afterFailedAttempt(attempt, at);
       if (next.status === "FAILED") {
         await repos.contributions.markFailed([c.id], result.reason, next.nextAttemptAt);
@@ -252,7 +275,7 @@ export function createContributionService(deps: ContributionDeps): ContributionS
           if (!policies.has(c.policyId)) policies.set(c.policyId, await repos.policies.findById(c.policyId));
           const policy = policies.get(c.policyId);
           if (!policy) continue;
-          const awaitingFirstPayment = policy.status === "QUOTED" || policy.status === "PENDING_PAYMENT";
+          const awaitingFirstPayment = policy.activatedAt === null;
           let job: { type: string; payload: Record<string, unknown>; dedupeKey: string };
           if (c.status === "PROCESSING" && awaitingFirstPayment) {
             // A first payment whose outcome is unknown.

@@ -19,6 +19,7 @@ export interface NewDocument {
 export interface DocumentRecord {
   id: string;
   customerId: string;
+  policyId: string | null;
   proofOfLifeCheckId: string | null;
   type: string;
   storageKey: string;
@@ -37,6 +38,7 @@ export interface DocumentRepository {
 const select = {
   id: true,
   customerId: true,
+  policyId: true,
   proofOfLifeCheckId: true,
   type: true,
   storageKey: true,

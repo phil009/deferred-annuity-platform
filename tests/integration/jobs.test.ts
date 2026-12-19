@@ -122,7 +122,7 @@ describe("daily run on Postgres", () => {
   let incomePolicyId: string;
   const thisMonth = `${todayInLagos(new Date()).slice(0, 7)}-01`;
 
-  async function buyPolicy() {
+  async function buyPolicy(monthlyContributionMinor: number) {
     const userId = randomUUID();
     let user: CurrentUser = { id: userId, email: `it-${userId}@test.example`, role: "CUSTOMER", customerId: null };
     await prisma.user.create({ data: { id: user.id, email: user.email, role: "CUSTOMER" } });
@@ -130,7 +130,7 @@ describe("daily run on Postgres", () => {
     const policy = await purchase.submitApplication(user, {
       plan: {
         lumpSumMinor: 500_000_00,
-        monthlyContributionMinor: 20_000_00,
+        monthlyContributionMinor,
         payoutStartDate: `${new Date().getUTCFullYear() + 25}-01-01`,
         incomeEscalationBps: 0,
         contributionDay: 1,
@@ -154,7 +154,7 @@ describe("daily run on Postgres", () => {
   }
 
   beforeAll(async () => {
-    const { policyId } = await buyPolicy();
+    const { policyId } = await buyPolicy(20_000_00);
 
     // A monthly contribution that falls due today.
     idempotencyKey = `contribution:${policyId}:it-due-today`;
@@ -170,7 +170,9 @@ describe("daily run on Postgres", () => {
     contributionId = due.id;
 
     // A second policy, backdated so that its income starts this month.
-    const income = await buyPolicy();
+    // Lump sum only: backdating a monthly plan creates months of contributions, and income rightly
+    // waits a day if one of them is being collected when its turn comes.
+    const income = await buyPolicy(0);
     incomePolicyId = income.policyId;
     await payouts.changeAccount(income.user, incomePolicyId, MOCK_PAYOUT_ACCOUNTS.valid);
     const boughtAt = isoDateToUtc(addMonths(thisMonth, -24));

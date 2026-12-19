@@ -63,9 +63,11 @@ async function incomeFor(repos: Repositories, policy: PolicyRecord, today: IsoDa
   const schedule = await repos.payouts.findSchedule(policy.id);
   if (!schedule) return null;
   const payouts = (await repos.payouts.listByPolicy(policy.id)).reverse();
+  // Nothing falls due after the customer has died.
+  const lastDay = policy.dateOfDeath ?? today;
   const receivedMinor = payouts.filter((p) => p.status === "PAID").reduce((sum, p) => sum + p.amountMinor, 0);
   // From the schedule, not the payout rows: months held by a suspension have no row yet.
-  const dueMinor = payoutsDue(schedule, today).reduce((sum, p) => sum + p.amountMinor, 0);
+  const dueMinor = payoutsDue(schedule, lastDay).reduce((sum, p) => sum + p.amountMinor, 0);
   const periodStart = firstOfNextMonth(today);
   return {
     schedule,

@@ -129,7 +129,7 @@ describe("submitApplication", () => {
     expect(Object.values(customer)).not.toContain("12345678901"); // the NIN itself is never stored
     expect(JSON.stringify(customer)).not.toContain("12345678901");
 
-    expect(store.statusHistory).toEqual([
+    expect(store.statusHistory).toMatchObject([
       { policyId: policy.id, from: null, to: "QUOTED", reason: "Application submitted", actorId: ada.id },
     ]);
     expect(store.audit.map((a) => a.action)).toEqual(["customer.kyc_verified", "policy.quoted"]);

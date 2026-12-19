@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { compareDates } from "@/domain/calendar";
-import type { AuditEntryInput, AuditRepository } from "./audit-repository";
+import { assertTransition, POLICY_STATUSES, type PolicyStatus } from "@/domain/policy/status";
+import type { AuditRecord, AuditRepository } from "./audit-repository";
 import type { ContributionRecord, ContributionRepository, NewContribution } from "./contribution-repository";
 import type { CustomerRecord, CustomerRepository, NewCustomer } from "./customer-repository";
 import type { DocumentRecord, DocumentRepository, NewDocument } from "./document-repository";
+import type { DomainEventRecord, EventRepository } from "./event-repository";
 import type { Repositories, UnitOfWork } from "./index";
 import type { JobRepository, JobSummary } from "./job-repository";
 import type { NotificationRecord, NotificationRepository } from "./notification-repository";
@@ -24,11 +26,18 @@ type StoredJob = JobSummary & { dedupeKey: string; lockedAt: Date | null; locked
 export class InMemoryStore {
   clock: () => Date = () => new Date();
   users = new Map<string, AppUserRecord>();
-  audit: (AuditEntryInput & { createdAt: Date })[] = [];
+  audit: AuditRecord[] = [];
   customers = new Map<string, NewCustomer & { id: string }>();
   rates: RateRecord[] = [];
   policies = new Map<string, PolicyRecord>();
-  statusHistory: { policyId: string; from: string | null; to: string; reason: string; actorId: string | null }[] = [];
+  statusHistory: {
+    policyId: string;
+    from: PolicyStatus | null;
+    to: PolicyStatus;
+    reason: string;
+    actorId: string | null;
+    at: Date;
+  }[] = [];
   contributions = new Map<string, ContributionRecord>();
   notifications: NotificationRecord[] = [];
   jobs = new Map<string, StoredJob>();
@@ -36,6 +45,7 @@ export class InMemoryStore {
   payouts = new Map<string, PayoutRecord>();
   checks = new Map<string, ProofOfLifeRecord>();
   documents: (NewDocument & DocumentRecord)[] = [];
+  events: DomainEventRecord[] = [];
 
   snapshot() {
     return structuredClone({
@@ -52,12 +62,19 @@ export class InMemoryStore {
       payouts: this.payouts,
       checks: this.checks,
       documents: this.documents,
+      events: this.events,
     });
   }
 
   restore(s: ReturnType<InMemoryStore["snapshot"]>) {
     Object.assign(this, s);
   }
+}
+
+/** Rows after `afterId`, like a database cursor. */
+function page<T extends { id: string }>(rows: T[], take: number, afterId?: string): T[] {
+  const start = afterId ? rows.findIndex((r) => r.id === afterId) + 1 : 0;
+  return rows.slice(start, start + take);
 }
 
 function userRepository(store: InMemoryStore): UserRepository {
@@ -97,7 +114,29 @@ function userRepository(store: InMemoryStore): UserRepository {
 function auditRepository(store: InMemoryStore): AuditRepository {
   return {
     async append(entry) {
-      store.audit.push({ ...entry, createdAt: store.clock() });
+      const metadata = entry.metadata ?? {};
+      const fromMetadata = typeof metadata.policyId === "string" ? metadata.policyId : null;
+      store.audit.push({
+        ...entry,
+        id: randomUUID(),
+        metadata,
+        actorEmail: (entry.actorId && store.users.get(entry.actorId)?.email) || null,
+        policyId: entry.entityType === "policy" ? entry.entityId : fromMetadata,
+        createdAt: store.clock(),
+      });
+    },
+    async list({ policyId, actionPrefix, actor, from, before, take, afterId }) {
+      const matches = store.audit
+        .filter((a) => policyId === undefined || a.policyId === policyId)
+        .filter((a) => !actionPrefix || a.action.startsWith(actionPrefix))
+        .filter((a) => {
+          if (actor === "SYSTEM") return a.actorId === null;
+          if (actor === "CUSTOMER") return a.actorRole === "CUSTOMER";
+          return actor === undefined || (a.actorRole !== null && a.actorRole !== "CUSTOMER");
+        })
+        .filter((a) => (!from || a.createdAt >= from) && (!before || a.createdAt < before))
+        .reverse();
+      return page(matches, take, afterId);
     },
   };
 }
@@ -158,6 +197,9 @@ function policyRepository(store: InMemoryStore): PolicyRepository {
         activatedAt: null,
         paymentMethodToken: null,
         payoutAccountToken: null,
+        terminatedAt: null,
+        terminationReason: null,
+        dateOfDeath: null,
         version: 0,
         createdAt: store.clock(),
         quote: {
@@ -171,7 +213,14 @@ function policyRepository(store: InMemoryStore): PolicyRepository {
         beneficiaries: beneficiaries.map((b) => ({ ...b, id: randomUUID() })),
       };
       store.policies.set(id, record);
-      store.statusHistory.push({ policyId: id, from: null, to: "QUOTED", reason: "Application submitted", actorId });
+      store.statusHistory.push({
+        policyId: id,
+        from: null,
+        to: "QUOTED",
+        reason: "Application submitted",
+        actorId,
+        at: store.clock(),
+      });
       return structuredClone(record);
     },
     async findById(id) {
@@ -187,6 +236,7 @@ function policyRepository(store: InMemoryStore): PolicyRepository {
       ).length;
     },
     async changeStatus(change) {
+      assertTransition(change.from, change.to);
       const p = store.policies.get(change.id);
       if (!p || p.status !== change.from || p.version !== change.expectedVersion) return null;
       const updated: PolicyRecord = {
@@ -194,6 +244,13 @@ function policyRepository(store: InMemoryStore): PolicyRepository {
         status: change.to,
         version: p.version + 1,
         activatedAt: change.activatedAt ?? p.activatedAt,
+        ...(change.death
+          ? {
+              terminatedAt: change.death.terminatedAt,
+              terminationReason: "DEATH" as const,
+              dateOfDeath: change.death.dateOfDeath,
+            }
+          : {}),
       };
       store.policies.set(p.id, updated);
       store.statusHistory.push({
@@ -202,6 +259,7 @@ function policyRepository(store: InMemoryStore): PolicyRepository {
         to: change.to,
         reason: change.reason,
         actorId: change.actorId,
+        at: store.clock(),
       });
       return structuredClone(updated);
     },
@@ -220,6 +278,51 @@ function policyRepository(store: InMemoryStore): PolicyRepository {
         .sort((a, b) => (a.id < b.id ? -1 : 1))
         .slice(0, take)
         .map((p) => structuredClone(p));
+    },
+    async lockStatus(id) {
+      return store.policies.get(id)?.status ?? null;
+    },
+    async search({ text, status, take, afterId }) {
+      const matches = [...store.policies.values()]
+        .map((p) => {
+          const customer = store.customers.get(p.customerId)!;
+          return {
+            id: p.id,
+            policyNumber: p.policyNumber,
+            status: p.status,
+            customerName: customer.fullName,
+            customerEmail: store.users.get(customer.userId)!.email,
+            payoutStartDate: p.payoutStartDate,
+            createdAt: p.createdAt,
+          };
+        })
+        .filter((p) => !status || p.status === status)
+        .filter(
+          (p) =>
+            !text ||
+            [p.policyNumber, p.customerName, p.customerEmail].some((v) => v.toLowerCase().includes(text.toLowerCase())),
+        )
+        .reverse();
+      return page(matches, take, afterId);
+    },
+    async findIdByNumber(policyNumber) {
+      return [...store.policies.values()].find((p) => p.policyNumber === policyNumber)?.id ?? null;
+    },
+    async countByStatus() {
+      const counts = Object.fromEntries(POLICY_STATUSES.map((s) => [s, 0])) as Record<PolicyStatus, number>;
+      for (const p of store.policies.values()) counts[p.status]++;
+      return counts;
+    },
+    async history(policyId) {
+      return store.statusHistory
+        .filter((h) => h.policyId === policyId)
+        .map(({ from, to, reason, actorId, at }) => ({
+          from,
+          to,
+          reason,
+          actorEmail: (actorId && store.users.get(actorId)?.email) || null,
+          at,
+        }));
     },
   };
 }
@@ -459,6 +562,9 @@ function jobRepository(store: InMemoryStore): JobRepository {
     async listRecent(take) {
       return [...store.jobs.values()].reverse().slice(0, take);
     },
+    async countDead() {
+      return [...store.jobs.values()].filter((j) => j.status === "DEAD").length;
+    },
   };
 }
 
@@ -545,11 +651,21 @@ function payoutRepository(store: InMemoryStore): PayoutRepository {
       failed.forEach((p) => update(p.id, { nextAttemptAt: null }));
       return failed.length;
     },
+    async cancelOpen(policyId, reason) {
+      const open = all().filter((p) => p.policyId === policyId && (p.status === "PENDING" || p.status === "FAILED"));
+      open.forEach((p) => update(p.id, { status: "CANCELLED", failureReason: reason, nextAttemptAt: null }));
+      return open.length;
+    },
+    async countFailed() {
+      return all().filter((p) => p.status === "FAILED").length;
+    },
   };
 }
 
 function proofOfLifeRepository(store: InMemoryStore): ProofOfLifeRepository {
   const all = () => [...store.checks.values()].map((c) => ({ ...c }));
+  const awaitingReview = (c: ProofOfLifeRecord) =>
+    c.status === "SUBMITTED" && store.policies.get(c.policyId)?.status !== "TERMINATED";
   const unanswered = (c: ProofOfLifeRecord) => c.status === "DUE" || c.status === "REJECTED";
   return {
     async open({ policyId, dueDate, graceEndsOn }) {
@@ -580,9 +696,12 @@ function proofOfLifeRepository(store: InMemoryStore): ProofOfLifeRepository {
     },
     async listSubmitted(take) {
       return all()
-        .filter((c) => c.status === "SUBMITTED")
+        .filter(awaitingReview)
         .sort((a, b) => a.submittedAt!.getTime() - b.submittedAt!.getTime())
         .slice(0, take);
+    },
+    async countSubmitted() {
+      return all().filter(awaitingReview).length;
     },
     async listNeedingReminder(today) {
       return all().filter(
@@ -628,6 +747,23 @@ function documentRepository(store: InMemoryStore): DocumentRepository {
   };
 }
 
+function eventRepository(store: InMemoryStore): EventRepository {
+  return {
+    async append(event) {
+      if (
+        event.type === "ClaimRaised" &&
+        store.events.some((e) => e.type === event.type && e.policyId === event.policyId)
+      ) {
+        throw new Error("unique constraint violated: one claim per policy");
+      }
+      store.events.push({ ...event, id: randomUUID(), occurredAt: store.clock(), publishedAt: null });
+    },
+    async listByPolicy(policyId) {
+      return store.events.filter((e) => e.policyId === policyId);
+    },
+  };
+}
+
 export function inMemoryRepositories(store: InMemoryStore): Repositories {
   return {
     users: userRepository(store),
@@ -641,6 +777,7 @@ export function inMemoryRepositories(store: InMemoryStore): Repositories {
     payouts: payoutRepository(store),
     proofOfLife: proofOfLifeRepository(store),
     documents: documentRepository(store),
+    events: eventRepository(store),
   };
 }
 

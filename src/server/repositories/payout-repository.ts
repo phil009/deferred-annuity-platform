@@ -58,6 +58,10 @@ export interface PayoutRepository {
   markFailed(id: string, reason: string, nextAttemptAt: Date): Promise<void>;
   /** Lets failed payouts go out on the next run, e.g. once the customer has corrected their account. */
   retrySoon(policyId: string): Promise<number>;
+  /** For a policy that has ended: what was never sent no longer will be. Leaves PROCESSING alone. */
+  cancelOpen(policyId: string, reason: string): Promise<number>;
+  /** Payouts that failed and are waiting for another try. */
+  countFailed(): Promise<number>;
 }
 
 const select = {
@@ -181,6 +185,16 @@ export function prismaPayoutRepository(client: DbClient): PayoutRepository {
         data: { nextAttemptAt: null },
       });
       return count;
+    },
+    async cancelOpen(policyId, reason) {
+      const { count } = await client.payout.updateMany({
+        where: { policyId, status: { in: ["PENDING", "FAILED"] } },
+        data: { status: "CANCELLED", failureReason: reason, nextAttemptAt: null },
+      });
+      return count;
+    },
+    async countFailed() {
+      return client.payout.count({ where: { status: "FAILED" } });
     },
   };
 }

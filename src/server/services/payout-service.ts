@@ -10,6 +10,7 @@ import type { PayoutGateway, PayoutResult } from "../payments/payout-gateway";
 import type { Repositories, UnitOfWork } from "../repositories";
 import type { PayoutRecord, PayoutScheduleRecord } from "../repositories/payout-repository";
 import { abandon, formatDay, orElse, ownerUserId, policiesByStatus } from "./batch";
+import { settledAfterTermination } from "./late-settlement";
 import { STALE_PROCESSING_MS } from "./purchase-service";
 
 export type StartOutcome = "started" | "waiting" | "skipped";
@@ -258,9 +259,17 @@ export function createPayoutService(deps: {
         const at = deps.clock();
         const amount = formatNaira(payout.amountMinor);
         const month = formatMonth(payout.periodStart);
+        const policyEnded = await settledAfterTermination(repos, policy.id, {
+          kind: "payout",
+          paymentIds: [payout.id],
+          amountMinor: payout.amountMinor,
+          outcome: result.status === "succeeded" ? "paid" : "failed",
+          periodStart: payout.periodStart,
+        });
         if (result.status === "succeeded") {
           await repos.payouts.markPaid(payout.id, { providerReference: result.providerReference, paidAt: at });
           await audit(repos, "payout.paid", { providerReference: result.providerReference });
+          if (policyEnded) return "paid";
           await repos.notifications.create({
             userId,
             type: "payout.paid",
@@ -274,6 +283,10 @@ export function createPayoutService(deps: {
         const nextAttemptAt = startOfDayInLagos(addDays(todayInLagos(at), 1));
         await repos.payouts.markFailed(payout.id, result.reason, nextAttemptAt);
         await audit(repos, "payout.failed", { reason: result.reason });
+        if (policyEnded) {
+          await repos.payouts.cancelOpen(policy.id, result.reason);
+          return "failed";
+        }
         if (payout.failureReason !== result.reason) {
           await repos.notifications.create({
             userId,

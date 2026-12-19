@@ -32,8 +32,9 @@ export interface ProofOfLifeRepository {
   findById(id: string): Promise<ProofOfLifeRecord | null>;
   /** Newest due date first. */
   listByPolicy(policyId: string): Promise<ProofOfLifeRecord[]>;
-  /** The review queue, longest waiting first. */
+  /** The review queue, longest waiting first. Leaves out policies that have ended. */
   listSubmitted(take: number): Promise<ProofOfLifeRecord[]>;
+  countSubmitted(): Promise<number>;
   /** Due, unanswered, still within grace, and not yet reminded. */
   listNeedingReminder(today: IsoDate): Promise<ProofOfLifeRecord[]>;
   /** Unanswered after the grace period, on policies still paying out. */
@@ -55,6 +56,8 @@ const select = {
   reviewNote: true,
   reminderSentAt: true,
 } as const;
+
+const awaitingReview = { status: "SUBMITTED", policy: { status: { not: "TERMINATED" } } } as const;
 
 type Row = Omit<ProofOfLifeRecord, "dueDate" | "graceEndsOn"> & { dueDate: Date; graceEndsOn: Date };
 
@@ -87,12 +90,15 @@ export function prismaProofOfLifeRepository(client: DbClient): ProofOfLifeReposi
     },
     async listSubmitted(take) {
       const rows = await client.proofOfLifeCheck.findMany({
-        where: { status: "SUBMITTED" },
+        where: awaitingReview,
         select,
         orderBy: { submittedAt: "asc" },
         take,
       });
       return rows.map(toRecord);
+    },
+    async countSubmitted() {
+      return client.proofOfLifeCheck.count({ where: awaitingReview });
     },
     async listNeedingReminder(today) {
       const day = isoDateToUtc(today);

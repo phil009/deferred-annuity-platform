@@ -8,6 +8,7 @@ import type { ChargeResult, PaymentGateway } from "../payments/payment-gateway";
 import type { Repositories, UnitOfWork } from "../repositories";
 import type { CustomerRecord } from "../repositories/customer-repository";
 import type { BeneficiaryInput, PolicyRecord } from "../repositories/policy-repository";
+import { settledAfterTermination } from "./late-settlement";
 import { priceWithCurrentRate, type Features } from "./pricing";
 
 export interface KycInput {
@@ -115,6 +116,10 @@ export function createPurchaseService(deps: PurchaseDeps): PurchaseService {
           customer = existing!;
         }
 
+        const held = await repos.policies.listByCustomer(customer.id);
+        if (held.some((p) => p.terminationReason === "DEATH")) {
+          throw new AppError("INVALID_STATE", "We cannot open a new policy on this account. Please contact us.");
+        }
         if ((await repos.policies.countOpenApplications(customer.id)) >= MAX_OPEN_APPLICATIONS) {
           throw new AppError(
             "INVALID_STATE",
@@ -274,7 +279,9 @@ export function createPurchaseService(deps: PurchaseDeps): PurchaseService {
       const now = deps.clock();
       const claim = await deps.uow(async (repos) => {
         const policy = await repos.policies.findById(policyId);
-        if (!policy || policy.status !== "PENDING_PAYMENT" || !policy.paymentMethodToken) return null;
+        // Also when the application has since ended: the money may have been taken.
+        const unanswered = policy?.status === "PENDING_PAYMENT" || policy?.status === "TERMINATED";
+        if (!policy || !unanswered || policy.activatedAt || !policy.paymentMethodToken) return null;
         const stuck = (await repos.contributions.listByPolicy(policyId)).filter((c) => c.status === "PROCESSING");
         if (stuck.length === 0) return null;
         const staleBefore = new Date(now.getTime() - STALE_PROCESSING_MS);
@@ -359,7 +366,14 @@ async function chargeInitial(
 
   if (result.status === "declined") {
     await deps.uow(async (repos) => {
+      const policyEnded = await settledAfterTermination(repos, policyId, {
+        kind: "contribution",
+        paymentIds: claim.ids,
+        amountMinor: claim.amountMinor,
+        outcome: "failed",
+      });
       await repos.contributions.markFailed(claim.ids, result.reason);
+      if (policyEnded) await repos.contributions.cancelOpen(policyId, result.reason);
       await repos.audit.append({
         actorId: actor.id,
         actorRole: actor.role,
@@ -374,7 +388,22 @@ async function chargeInitial(
 
   return deps.uow(async (repos) => {
     const paidAt = deps.clock();
+    const policyEnded = await settledAfterTermination(repos, policyId, {
+      kind: "contribution",
+      paymentIds: claim.ids,
+      amountMinor: claim.amountMinor,
+      outcome: "paid",
+    });
     await repos.contributions.markPaid(claim.ids, { providerReference: result.providerReference, paidAt });
+    await repos.audit.append({
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: "payment.succeeded",
+      entityType: "policy",
+      entityId: policyId,
+      metadata: { idempotencyKey, amountMinor: claim.amountMinor, providerReference: result.providerReference },
+    });
+    if (policyEnded) return (await repos.policies.findById(policyId))!; // recorded for a refund, not activated
     const activated = await repos.policies.changeStatus({
       id: policyId,
       expectedVersion: claim.policy.version,
@@ -388,14 +417,6 @@ async function chargeInitial(
       // Money was taken but the policy changed underneath us: leave it for operations to reconcile.
       throw new AppError("CONFLICT", "Your payment was received but your policy needs a manual check.");
     }
-    await repos.audit.append({
-      actorId: actor.id,
-      actorRole: actor.role,
-      action: "payment.succeeded",
-      entityType: "policy",
-      entityId: policyId,
-      metadata: { idempotencyKey, amountMinor: claim.amountMinor, providerReference: result.providerReference },
-    });
     await repos.audit.append({
       actorId: actor.id,
       actorRole: actor.role,

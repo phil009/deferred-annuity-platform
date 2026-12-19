@@ -41,6 +41,8 @@ export interface JobRepository {
   /** `retryAt` null marks the job DEAD: no more attempts. */
   fail(id: string, error: string, retryAt: Date | null): Promise<void>;
   listRecent(take: number): Promise<JobSummary[]>;
+  /** Jobs that used up their attempts and need a person. */
+  countDead(): Promise<number>;
 }
 
 export function prismaJobRepository(client: DbClient): JobRepository {
@@ -106,6 +108,9 @@ export function prismaJobRepository(client: DbClient): JobRepository {
       });
     },
 
+    async countDead() {
+      return client.job.count({ where: { status: "DEAD" } });
+    },
     async listRecent(take) {
       const rows = await client.job.findMany({
         orderBy: { createdAt: "desc" },

@@ -1,7 +1,7 @@
 /**
- * The policy lifecycle as a state machine. Every status change in the system goes
- * through `canTransition`, so an illegal jump (such as activating a policy that was
- * never paid for) is impossible whichever page, job or API asks for it.
+ * The policy lifecycle as a state machine. Every status change is saved by the policy
+ * repository, which calls `assertTransition` first, so an illegal jump (such as activating a
+ * policy that was never paid for) is impossible whichever page, job or API asks for it.
  *
  *   Quoted → Pending Payment → Active (Accumulating) → Payout Active ⇄ Payout Suspended
  *      └──────────┴──────────────────┴──────────────────────┴────────────────┴──→ Terminated
@@ -32,6 +32,11 @@ export function nextStatuses(from: PolicyStatus): readonly PolicyStatus[] {
 
 export function canTransition(from: PolicyStatus, to: PolicyStatus): boolean {
   return TRANSITIONS[from].includes(to);
+}
+
+/** A refusal here is a bug in the caller, not something a user did. */
+export function assertTransition(from: PolicyStatus, to: PolicyStatus): void {
+  if (!canTransition(from, to)) throw new Error(`illegal policy status change: ${from} → ${to}`);
 }
 
 /** Paid for and not yet ended. */

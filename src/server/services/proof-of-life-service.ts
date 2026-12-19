@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { can } from "@/domain/auth/permissions";
 import { todayInLagos } from "@/domain/calendar";
 import { FILE_EXTENSIONS, MAX_DOCUMENT_BYTES, sniffMimeType } from "@/domain/documents/file-type";
+import { isLive } from "@/domain/policy/status";
 import { checkToOpen, graceAfterRejection } from "@/domain/proof-of-life/schedule";
 import { assertAuthenticated, assertPermission, type CurrentUser } from "../auth/guards";
 import type { DocumentStorage } from "../documents/document-storage";
@@ -59,6 +60,7 @@ export function createProofOfLifeService(deps: {
     if (!check || !policy) throw notFound("Check");
     const userId = await ownerUserId(repos, policy);
     if (userId === reviewer.id) throw forbidden();
+    if (!isLive(policy.status)) throw new AppError("INVALID_STATE", "This policy has ended.");
     if (check.status !== "SUBMITTED") {
       throw new AppError("INVALID_STATE", "This check is not waiting for a review. It may already have been decided.");
     }
@@ -350,7 +352,7 @@ export function createProofOfLifeService(deps: {
             action: "document.viewed",
             entityType: "document",
             entityId: doc.id,
-            metadata: { checkId: doc.proofOfLifeCheckId },
+            metadata: { policyId: doc.policyId, checkId: doc.proofOfLifeCheckId },
           });
         }
         return doc;

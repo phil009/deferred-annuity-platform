@@ -15,11 +15,12 @@ export function Button({
   className = "",
   variant = "primary",
   ...props
-}: ComponentProps<"button"> & { variant?: "primary" | "secondary" }) {
-  const styles =
-    variant === "primary"
-      ? "bg-teal-700 text-white hover:bg-teal-800 disabled:bg-teal-400"
-      : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-50";
+}: ComponentProps<"button"> & { variant?: "primary" | "secondary" | "danger" }) {
+  const styles = {
+    primary: "bg-teal-700 text-white hover:bg-teal-800 disabled:bg-teal-400",
+    secondary: "border border-slate-300 bg-white text-slate-800 hover:bg-slate-50",
+    danger: "bg-red-700 text-white hover:bg-red-800 disabled:bg-red-400",
+  }[variant];
   return (
     <button
       className={`inline-flex items-center justify-center rounded-md px-4 py-2 text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed ${styles} ${className}`}

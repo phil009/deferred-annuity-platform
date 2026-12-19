@@ -1,6 +1,6 @@
 import { isoDateToUtc, utcToIsoDate, type IsoDate } from "@/domain/calendar";
 import type { Kobo } from "@/domain/money";
-import type { PolicyStatus } from "@/domain/policy/status";
+import { assertTransition, POLICY_STATUSES, type PolicyStatus } from "@/domain/policy/status";
 import type { DbClient } from "../db";
 import { fromKobo, toKobo } from "./mappers";
 
@@ -21,6 +21,8 @@ export interface QuoteSnapshot {
   expiresAt: Date;
 }
 
+export type TerminationReason = "DEATH" | "CANCELLED_UNPAID";
+
 export interface PolicyRecord {
   id: string;
   policyNumber: string;
@@ -37,6 +39,9 @@ export interface PolicyRecord {
   paymentMethodToken: string | null;
   /** Token for the bank account income is paid into. Never sent to the browser. */
   payoutAccountToken: string | null;
+  terminatedAt: Date | null;
+  terminationReason: TerminationReason | null;
+  dateOfDeath: IsoDate | null;
   version: number;
   createdAt: Date;
   quote: QuoteSnapshot | null;
@@ -74,6 +79,36 @@ export interface StatusChange {
   actorId: string | null;
   activatedAt?: Date;
   payoutStartedAt?: Date;
+  /** Set when a reported death ends the policy. */
+  death?: { terminatedAt: Date; dateOfDeath: IsoDate; reportedById: string };
+}
+
+export interface PolicySearch {
+  /** Part of a policy number, customer name or email, in any letter case. */
+  text?: string;
+  status?: PolicyStatus;
+  take: number;
+  /** The last id of the previous page. */
+  afterId?: string;
+}
+
+export interface PolicyListItem {
+  id: string;
+  policyNumber: string;
+  status: PolicyStatus;
+  customerName: string;
+  customerEmail: string;
+  payoutStartDate: IsoDate;
+  createdAt: Date;
+}
+
+export interface StatusHistoryEntry {
+  from: PolicyStatus | null;
+  to: PolicyStatus;
+  reason: string;
+  /** Null for system changes. */
+  actorEmail: string | null;
+  at: Date;
 }
 
 export interface PolicyPage {
@@ -97,7 +132,21 @@ export interface PolicyRepository {
   setPayoutAccount(id: string, token: string): Promise<void>;
   /** One page, in id order. Services use `policiesByStatus` to walk every page. */
   listByStatus(status: PolicyStatus, page: PolicyPage): Promise<PolicyRecord[]>;
+  /**
+   * Reads the status and holds the policy's row until the transaction ends. For recording a
+   * payment's result: it and a death report then happen one after the other, never half and half.
+   */
+  lockStatus(id: string): Promise<PolicyStatus | null>;
+  /** Newest first. */
+  search(query: PolicySearch): Promise<PolicyListItem[]>;
+  findIdByNumber(policyNumber: string): Promise<string | null>;
+  countByStatus(): Promise<Record<PolicyStatus, number>>;
+  /** Oldest first. */
+  history(id: string): Promise<StatusHistoryEntry[]>;
 }
+
+/** `%` and `_` are wildcards in SQL LIKE; a search for them should find only those characters. */
+const escapeLike = (text: string) => text.replace(/[\\%_]/g, "\\$&");
 
 const include = {
   quote: {
@@ -130,6 +179,9 @@ type Row = {
   activatedAt: Date | null;
   paymentMethodToken: string | null;
   payoutAccountToken: string | null;
+  terminatedAt: Date | null;
+  terminationReason: TerminationReason | null;
+  dateOfDeath: Date | null;
   version: number;
   createdAt: Date;
   quote: {
@@ -158,6 +210,9 @@ function toRecord(row: Row): PolicyRecord {
     activatedAt: row.activatedAt,
     paymentMethodToken: row.paymentMethodToken,
     payoutAccountToken: row.payoutAccountToken,
+    terminatedAt: row.terminatedAt,
+    terminationReason: row.terminationReason,
+    dateOfDeath: row.dateOfDeath && utcToIsoDate(row.dateOfDeath),
     version: row.version,
     createdAt: row.createdAt,
     quote: row.quote && {
@@ -229,6 +284,7 @@ export function prismaPolicyRepository(client: DbClient): PolicyRepository {
     },
 
     async changeStatus(change) {
+      assertTransition(change.from, change.to);
       // The WHERE on status and version makes this a compare-and-set: a concurrent change wins once.
       const { count } = await client.policy.updateMany({
         where: { id: change.id, status: change.from, version: change.expectedVersion },
@@ -237,6 +293,14 @@ export function prismaPolicyRepository(client: DbClient): PolicyRepository {
           version: { increment: 1 },
           ...(change.activatedAt ? { activatedAt: change.activatedAt } : {}),
           ...(change.payoutStartedAt ? { payoutStartedAt: change.payoutStartedAt } : {}),
+          ...(change.death
+            ? {
+                terminatedAt: change.death.terminatedAt,
+                terminationReason: "DEATH",
+                dateOfDeath: isoDateToUtc(change.death.dateOfDeath),
+                deathReportedById: change.death.reportedById,
+              }
+            : {}),
         },
       });
       if (count === 0) return null;
@@ -273,6 +337,74 @@ export function prismaPolicyRepository(client: DbClient): PolicyRepository {
         take,
       });
       return rows.map(toRecord);
+    },
+
+    async lockStatus(id) {
+      const rows = await client.$queryRaw<{ status: PolicyStatus }[]>`
+        SELECT status::text AS status FROM policies WHERE id = ${id}::uuid FOR UPDATE`;
+      return rows[0]?.status ?? null;
+    },
+
+    async search({ text, status, take, afterId }) {
+      const contains = text ? { contains: escapeLike(text), mode: "insensitive" as const } : null;
+      const rows = await client.policy.findMany({
+        where: {
+          status,
+          ...(afterId ? { id: { lt: afterId } } : {}),
+          ...(contains
+            ? {
+                OR: [
+                  { policyNumber: contains },
+                  { customer: { fullName: contains } },
+                  { customer: { user: { email: contains } } },
+                ],
+              }
+            : {}),
+        },
+        select: {
+          id: true,
+          policyNumber: true,
+          status: true,
+          payoutStartDate: true,
+          createdAt: true,
+          customer: { select: { fullName: true, user: { select: { email: true } } } },
+        },
+        orderBy: { id: "desc" }, // ids are time-ordered (UUID v7)
+        take,
+      });
+      return rows.map(({ customer, payoutStartDate, ...p }) => ({
+        ...p,
+        payoutStartDate: utcToIsoDate(payoutStartDate),
+        customerName: customer.fullName,
+        customerEmail: customer.user.email,
+      }));
+    },
+
+    async findIdByNumber(policyNumber) {
+      const row = await client.policy.findUnique({ where: { policyNumber }, select: { id: true } });
+      return row?.id ?? null;
+    },
+
+    async countByStatus() {
+      const rows = await client.policy.groupBy({ by: ["status"], _count: true });
+      const counts = Object.fromEntries(POLICY_STATUSES.map((s) => [s, 0])) as Record<PolicyStatus, number>;
+      for (const row of rows) counts[row.status] = row._count;
+      return counts;
+    },
+
+    async history(policyId) {
+      const rows = await client.policyStatusHistory.findMany({
+        where: { policyId },
+        include: { actor: { select: { email: true } } },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      });
+      return rows.map((h) => ({
+        from: h.fromStatus,
+        to: h.toStatus,
+        reason: h.reason,
+        actorEmail: h.actor?.email ?? null,
+        at: h.createdAt,
+      }));
     },
   };
 }

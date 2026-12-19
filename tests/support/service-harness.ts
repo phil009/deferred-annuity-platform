@@ -8,8 +8,11 @@ import { MOCK_PAYOUT_ACCOUNTS, MockPayoutGateway } from "@/server/payments/mock-
 import type { PaymentGateway } from "@/server/payments/payment-gateway";
 import type { PayoutGateway } from "@/server/payments/payout-gateway";
 import { InMemoryStore, inMemoryUnitOfWork } from "@/server/repositories/in-memory";
+import type { DomainEventType } from "@/server/repositories/event-repository";
 import type { PolicyRecord } from "@/server/repositories/policy-repository";
 import { createContributionService } from "@/server/services/contribution-service";
+import { createDeathService } from "@/server/services/death-service";
+import { createOperationsService } from "@/server/services/operations-service";
 import { createPayoutService } from "@/server/services/payout-service";
 import { createPolicyService } from "@/server/services/policy-service";
 import { createProofOfLifeService } from "@/server/services/proof-of-life-service";
@@ -56,6 +59,8 @@ export class Harness {
   readonly payouts = createPayoutService({ ...this.deps, gateway: { send: (r) => this.payoutGateway.send(r) } });
   readonly proofOfLife = createProofOfLifeService({ ...this.deps, storage: this.storage });
   readonly policies = createPolicyService(this.deps);
+  readonly deaths = createDeathService(this.deps);
+  readonly operations = createOperationsService(this.deps);
   readonly daily = createDailyRun({
     ...this.deps,
     contributions: this.contributions,
@@ -78,6 +83,28 @@ export class Harness {
   runDaily(day?: string) {
     if (day) this.now = at(day);
     return this.daily.run({ actor: null, workerId: "test" });
+  }
+
+  /** A second application from someone who already has a policy. */
+  applyAgain(me: CurrentUser) {
+    return this.purchase.submitApplication(me, {
+      plan: {
+        lumpSumMinor: 1_000_000_00,
+        monthlyContributionMinor: 0,
+        payoutStartDate: "2031-01-01",
+        incomeEscalationBps: 0,
+        contributionDay: 5,
+      },
+      beneficiaries: [{ fullName: "Chidi Nwosu", relationship: "Spouse", phone: null, shareBps: 10_000 }],
+    });
+  }
+
+  /** Reports a death, confirming with the right policy number unless told otherwise. */
+  reportDeath(actor: CurrentUser | null, policyId: string, dateOfDeath: string, confirmPolicyNumber?: string) {
+    return this.deaths.report(actor, policyId, {
+      dateOfDeath,
+      confirmPolicyNumber: confirmPolicyNumber ?? this.policy(policyId).policyNumber,
+    });
   }
 
   /** Buys a plan on 13 Dec 2026 with income from 1 Jan 2028: ₦10m, plus an optional monthly amount. */
@@ -126,6 +153,14 @@ export class Harness {
     return [...this.store.checks.values()]
       .filter((c) => c.policyId === policyId)
       .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  }
+  contributionsOf(policyId: string) {
+    return [...this.store.contributions.values()]
+      .filter((c) => c.policyId === policyId)
+      .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  }
+  events(type: DomainEventType) {
+    return this.store.events.filter((e) => e.type === type);
   }
   notificationTypes() {
     return this.store.notifications.map((n) => n.type);
