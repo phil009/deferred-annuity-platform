@@ -1,8 +1,8 @@
 import type { NextConfig } from "next";
 
 const isDev = process.env.NODE_ENV !== "production";
-// Only on Vercel (always HTTPS). Local production builds run over plain HTTP, e.g. in CI end-to-end tests.
-const isHttpsDeployment = process.env.VERCEL === "1";
+// Local production builds run over plain HTTP, e.g. in CI end-to-end tests. Read at build time.
+const isHttpsDeployment = process.env.APP_URL?.startsWith("https://") ?? false;
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
 
 /**

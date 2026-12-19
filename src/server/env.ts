@@ -16,6 +16,8 @@ export const serverEnvSchema = z.object({
   APP_URL: z.url().default("http://127.0.0.1:3000"),
 
   DATABASE_URL: z.string().min(1),
+  /** PEM certificate of the authority that signs the hosted database's certificate. */
+  DATABASE_CA_CERT: z.string().optional(),
 
   NEXT_PUBLIC_SUPABASE_URL: z.url(),
   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: z.string().min(1),
@@ -27,9 +29,6 @@ export const serverEnvSchema = z.object({
   CRON_SECRET: z.string().min(32).optional(),
   /** Key for HMAC-hashing national ID numbers. */
   NIN_HASH_SECRET: z.string().min(32).optional(),
-
-  RESEND_API_KEY: z.string().optional(),
-  EMAIL_FROM: z.string().default("LifeCore Annuities <no-reply@lifecore.example>"),
 
   /** Feature flag: rising (escalating) income option in quotes. */
   FEATURE_INCOME_ESCALATION: booleanFlag,

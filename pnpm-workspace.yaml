@@ -6,3 +6,6 @@ onlyBuiltDependencies:
   - prisma
   - "@prisma/engines"
   - esbuild
+# Fixes GHSA-7589-6fvf-x4pw in a Prisma CLI dependency. Remove once Prisma requires 3.22.1 or later.
+overrides:
+  effect: ^3.22.1
