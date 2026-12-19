@@ -1,9 +1,12 @@
 import type { AuditRepository } from "./audit-repository";
 import type { ContributionRepository } from "./contribution-repository";
 import type { CustomerRepository } from "./customer-repository";
+import type { DocumentRepository } from "./document-repository";
 import type { JobRepository } from "./job-repository";
 import type { NotificationRepository } from "./notification-repository";
+import type { PayoutRepository } from "./payout-repository";
 import type { PolicyRepository } from "./policy-repository";
+import type { ProofOfLifeRepository } from "./proof-of-life-repository";
 import type { RateRepository } from "./rate-repository";
 import type { UserRepository } from "./user-repository";
 
@@ -17,6 +20,9 @@ export interface Repositories {
   contributions: ContributionRepository;
   notifications: NotificationRepository;
   jobs: JobRepository;
+  payouts: PayoutRepository;
+  proofOfLife: ProofOfLifeRepository;
+  documents: DocumentRepository;
 }
 
 /**

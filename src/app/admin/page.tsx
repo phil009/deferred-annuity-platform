@@ -66,8 +66,8 @@ async function JobsPanel() {
   return (
     <Card title="Scheduled jobs">
       <p className="mb-4 text-sm text-slate-600">
-        Vercel Cron runs the daily job at 07:00 Lagos time: it schedules contributions, sends reminders, collects what
-        is due and retries failed payments. Running it again is safe; nothing is charged twice.
+        Vercel Cron runs the daily job at 07:00 Lagos time: it collects contributions, pays income, sends reminders and
+        checks proof of life. Running it again is safe: nothing is charged or paid twice.
       </p>
       <RunJobsForm />
       <div className="mt-4 overflow-x-auto">

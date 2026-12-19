@@ -50,7 +50,7 @@ async function DashboardContent() {
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <ul className="space-y-3 lg:col-span-2" aria-label="Your policies">
-        {policies.map(({ policy: p, outlook }) => (
+        {policies.map(({ policy: p, outlook, income }) => (
           <li key={p.id}>
             <Link
               href={`/policies/${p.id}`}
@@ -60,7 +60,20 @@ async function DashboardContent() {
                 <span className="font-semibold text-slate-900">{p.policyNumber}</span>
                 <StatusBadge status={p.status} />
               </div>
-              {outlook ? (
+              {income ? (
+                <dl className="mt-3 grid grid-cols-3 gap-2 text-sm">
+                  <Stat label="Monthly income" value={formatNaira(income.next.amountMinor, { wholeNaira: true })} />
+                  <Stat label="Received" value={formatNaira(income.receivedMinor, { wholeNaira: true })} />
+                  <Stat
+                    label={p.status === "PAYOUT_SUSPENDED" ? "Held" : "Next payment"}
+                    value={
+                      p.status === "PAYOUT_SUSPENDED"
+                        ? formatNaira(income.owedMinor, { wholeNaira: true })
+                        : income.next.periodStart
+                    }
+                  />
+                </dl>
+              ) : outlook ? (
                 <dl className="mt-3 grid grid-cols-3 gap-2 text-sm">
                   <Stat label="Paid in" value={formatNaira(outlook.paidInMinor, { wholeNaira: true })} />
                   <Stat label="Fund value" value={formatNaira(outlook.fundValueMinor, { wholeNaira: true })} />

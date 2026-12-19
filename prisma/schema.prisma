@@ -122,13 +122,13 @@ model User {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  customer              Customer?
-  auditEntries          AuditLog[]
-  notifications         Notification[]
-  reviewedProofOfLife   ProofOfLifeCheck[] @relation("ProofOfLifeReviewer")
-  uploadedDocuments     Document[]
-  policyStatusChanges   PolicyStatusHistory[]
-  deathReportsRecorded  Policy[]           @relation("DeathReportedBy")
+  customer             Customer?
+  auditEntries         AuditLog[]
+  notifications        Notification[]
+  reviewedProofOfLife  ProofOfLifeCheck[]    @relation("ProofOfLifeReviewer")
+  uploadedDocuments    Document[]
+  policyStatusChanges  PolicyStatusHistory[]
+  deathReportsRecorded Policy[]              @relation("DeathReportedBy")
 
   @@map("users")
 }
@@ -161,12 +161,12 @@ model Customer {
 
 /// Guaranteed growth rates, versioned by effective date. A policy locks in the rate at purchase.
 model Rate {
-  id                 String    @id @default(uuid(7)) @db.Uuid
-  productCode        String    @map("product_code")
-  guaranteedRateBps  Int       @map("guaranteed_rate_bps")
-  effectiveFrom      DateTime  @map("effective_from") @db.Timestamptz(3)
-  effectiveTo        DateTime? @map("effective_to") @db.Timestamptz(3)
-  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  id                String    @id @default(uuid(7)) @db.Uuid
+  productCode       String    @map("product_code")
+  guaranteedRateBps Int       @map("guaranteed_rate_bps")
+  effectiveFrom     DateTime  @map("effective_from") @db.Timestamptz(3)
+  effectiveTo       DateTime? @map("effective_to") @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([productCode, effectiveFrom])
   @@map("rates")
@@ -218,21 +218,23 @@ model Policy {
   /// Opaque token for the customer's recurring payment mandate, from the provider's hosted checkout.
   /// Never card details.
   paymentMethodToken       String?            @map("payment_method_token")
+  /// Opaque token for the bank account income is paid into, from the payout provider. Never an account number.
+  payoutAccountToken       String?            @map("payout_account_token")
   /// Optimistic-locking counter, incremented on every status change.
   version                  Int                @default(0)
   createdAt                DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt                DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  customer         Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  quote            Quote?                @relation(fields: [quoteId], references: [id])
-  deathReportedBy  User?                 @relation("DeathReportedBy", fields: [deathReportedById], references: [id])
-  beneficiaries    Beneficiary[]
-  contributions    Contribution[]
-  payoutSchedule   PayoutSchedule?
-  payouts          Payout[]
-  proofOfLife      ProofOfLifeCheck[]
-  documents        Document[]
-  statusHistory    PolicyStatusHistory[]
+  customer        Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  quote           Quote?                @relation(fields: [quoteId], references: [id])
+  deathReportedBy User?                 @relation("DeathReportedBy", fields: [deathReportedById], references: [id])
+  beneficiaries   Beneficiary[]
+  contributions   Contribution[]
+  payoutSchedule  PayoutSchedule?
+  payouts         Payout[]
+  proofOfLife     ProofOfLifeCheck[]
+  documents       Document[]
+  statusHistory   PolicyStatusHistory[]
 
   @@index([customerId])
   @@index([status])
@@ -329,6 +331,7 @@ model Payout {
   idempotencyKey    String       @unique @map("idempotency_key")
   status            PayoutStatus @default(PENDING)
   attemptCount      Int          @default(0) @map("attempt_count")
+  nextAttemptAt     DateTime?    @map("next_attempt_at") @db.Timestamptz(3)
   providerReference String?      @map("provider_reference")
   failureReason     String?      @map("failure_reason")
   paidAt            DateTime?    @map("paid_at") @db.Timestamptz(3)
@@ -345,17 +348,19 @@ model Payout {
 // ───────────────────────────── Proof of life & documents ─────────────────────────────
 
 model ProofOfLifeCheck {
-  id           String            @id @default(uuid(7)) @db.Uuid
-  policyId     String            @map("policy_id") @db.Uuid
-  dueDate      DateTime          @map("due_date") @db.Date
-  graceEndsOn  DateTime          @map("grace_ends_on") @db.Date
-  status       ProofOfLifeStatus @default(DUE)
-  submittedAt  DateTime?         @map("submitted_at") @db.Timestamptz(3)
-  reviewedById String?           @map("reviewed_by_id") @db.Uuid
-  reviewedAt   DateTime?         @map("reviewed_at") @db.Timestamptz(3)
-  reviewNote   String?           @map("review_note")
-  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt    DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id             String            @id @default(uuid(7)) @db.Uuid
+  policyId       String            @map("policy_id") @db.Uuid
+  dueDate        DateTime          @map("due_date") @db.Date
+  graceEndsOn    DateTime          @map("grace_ends_on") @db.Date
+  status         ProofOfLifeStatus @default(DUE)
+  submittedAt    DateTime?         @map("submitted_at") @db.Timestamptz(3)
+  reviewedById   String?           @map("reviewed_by_id") @db.Uuid
+  reviewedAt     DateTime?         @map("reviewed_at") @db.Timestamptz(3)
+  reviewNote     String?           @map("review_note")
+  /// Set when the "now overdue" reminder is sent, so it is sent once.
+  reminderSentAt DateTime?         @map("reminder_sent_at") @db.Timestamptz(3)
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   policy     Policy     @relation(fields: [policyId], references: [id], onDelete: Restrict)
   reviewedBy User?      @relation("ProofOfLifeReviewer", fields: [reviewedById], references: [id])

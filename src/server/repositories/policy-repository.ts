@@ -35,6 +35,8 @@ export interface PolicyRecord {
   activatedAt: Date | null;
   /** Token for the recurring payment mandate. Never sent to the browser. */
   paymentMethodToken: string | null;
+  /** Token for the bank account income is paid into. Never sent to the browser. */
+  payoutAccountToken: string | null;
   version: number;
   createdAt: Date;
   quote: QuoteSnapshot | null;
@@ -71,6 +73,15 @@ export interface StatusChange {
   /** Null for system changes (scheduled jobs). */
   actorId: string | null;
   activatedAt?: Date;
+  payoutStartedAt?: Date;
+}
+
+export interface PolicyPage {
+  take: number;
+  /** The last id of the previous page. */
+  afterId?: string;
+  /** Only policies whose income starts on or before this day. */
+  payoutStartsBy?: IsoDate;
 }
 
 export interface PolicyRepository {
@@ -83,7 +94,9 @@ export interface PolicyRepository {
   /** Returns null when the version no longer matches: someone else changed the policy first. */
   changeStatus(change: StatusChange): Promise<PolicyRecord | null>;
   setPaymentMethod(id: string, token: string): Promise<void>;
-  listByStatus(status: PolicyStatus, take: number): Promise<PolicyRecord[]>;
+  setPayoutAccount(id: string, token: string): Promise<void>;
+  /** One page, in id order. Services use `policiesByStatus` to walk every page. */
+  listByStatus(status: PolicyStatus, page: PolicyPage): Promise<PolicyRecord[]>;
 }
 
 const include = {
@@ -116,6 +129,7 @@ type Row = {
   contributionDay: number;
   activatedAt: Date | null;
   paymentMethodToken: string | null;
+  payoutAccountToken: string | null;
   version: number;
   createdAt: Date;
   quote: {
@@ -143,6 +157,7 @@ function toRecord(row: Row): PolicyRecord {
     contributionDay: row.contributionDay,
     activatedAt: row.activatedAt,
     paymentMethodToken: row.paymentMethodToken,
+    payoutAccountToken: row.payoutAccountToken,
     version: row.version,
     createdAt: row.createdAt,
     quote: row.quote && {
@@ -221,6 +236,7 @@ export function prismaPolicyRepository(client: DbClient): PolicyRepository {
           status: change.to,
           version: { increment: 1 },
           ...(change.activatedAt ? { activatedAt: change.activatedAt } : {}),
+          ...(change.payoutStartedAt ? { payoutStartedAt: change.payoutStartedAt } : {}),
         },
       });
       if (count === 0) return null;
@@ -241,8 +257,21 @@ export function prismaPolicyRepository(client: DbClient): PolicyRepository {
       await client.policy.update({ where: { id }, data: { paymentMethodToken: token } });
     },
 
-    async listByStatus(status, take) {
-      const rows = await client.policy.findMany({ where: { status }, include, orderBy: { createdAt: "asc" }, take });
+    async setPayoutAccount(id, token) {
+      await client.policy.update({ where: { id }, data: { payoutAccountToken: token } });
+    },
+
+    async listByStatus(status, { take, afterId, payoutStartsBy }) {
+      const rows = await client.policy.findMany({
+        where: {
+          status,
+          ...(afterId ? { id: { gt: afterId } } : {}),
+          ...(payoutStartsBy ? { payoutStartDate: { lte: isoDateToUtc(payoutStartsBy) } } : {}),
+        },
+        include,
+        orderBy: { id: "asc" },
+        take,
+      });
       return rows.map(toRecord);
     },
   };

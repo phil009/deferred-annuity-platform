@@ -4,12 +4,12 @@ import { Suspense } from "react";
 import { ILLUSTRATION_NOTE, QuoteFigures, StatusBadge } from "@/components/quote-figures";
 import { Alert, Card, PageHeading, Skeleton } from "@/components/ui";
 import { formatNaira } from "@/domain/money";
-import { isLive } from "@/domain/policy/status";
 import { getCurrentUser } from "@/server/auth/session";
 import { services } from "@/server/container";
 import { isAppError } from "@/server/errors";
 import type { PolicyDetail } from "@/server/services/policy-service";
 import { formatDate, Row } from "./format";
+import { IncomeDashboard } from "./income-dashboard";
 import { PolicyDashboard } from "./policy-dashboard";
 import { AcceptQuoteForm, MockCheckout } from "./policy-actions";
 
@@ -51,7 +51,9 @@ async function PolicyContent({ params }: { params: PageProps<"/policies/[id]">["
         </div>
       </div>
 
-      {isLive(policy.status) && detail.outlook ? (
+      {detail.income ? (
+        <IncomeDashboard detail={detail} isOwner={isOwner} />
+      ) : detail.outlook ? (
         <PolicyDashboard detail={detail} isOwner={isOwner} />
       ) : (
         <BeforeActivation detail={detail} isOwner={isOwner} contributions={contributions} />

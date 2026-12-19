@@ -13,6 +13,7 @@
 import { addMonths, compareDates, monthsBetween, type IsoDate } from "../calendar";
 import { monthlyDueDates } from "../contributions/schedule";
 import type { Kobo } from "../money";
+import { incomeForPayment } from "../payouts/schedule";
 import { annuityFactor, monthlyIncomeFor, monthlyRateFromAnnualBps, type ProjectionPoint } from "./engine";
 import type { MortalityBasis } from "./mortality";
 
@@ -142,12 +143,7 @@ export function policyOutlook(
     });
   }
 
-  const factor = annuityFactor({
-    age: monthsBetween(terms.dateOfBirth, terms.payoutStartDate) / 12,
-    guaranteedRateBps: terms.guaranteedRateBps,
-    incomeEscalationBps: terms.incomeEscalationBps,
-    mortality,
-  });
+  const factor = payoutFactor(terms, mortality);
 
   return {
     paidInMinor,
@@ -157,6 +153,29 @@ export function policyOutlook(
     history,
     projection,
   };
+}
+
+function payoutFactor(terms: PolicyTerms, mortality: MortalityBasis): number {
+  return annuityFactor({
+    age: monthsBetween(terms.dateOfBirth, terms.payoutStartDate) / 12,
+    guaranteedRateBps: terms.guaranteedRateBps,
+    incomeEscalationBps: terms.incomeEscalationBps,
+    mortality,
+  });
+}
+
+/**
+ * The moment the projection becomes a promise: the fund on the payout start date, and the
+ * monthly income it buys for life. Valued on that date whatever day the job runs, so a late
+ * run never changes anyone's income. A contribution received after it counts at face value.
+ */
+export function incomeAtPayoutStart(
+  terms: PolicyTerms,
+  payments: Payment[],
+  mortality: MortalityBasis,
+): { fundMinor: Kobo; monthlyIncomeMinor: Kobo } {
+  const fundMinor = valueAt(payments, terms.guaranteedRateBps, terms.payoutStartDate);
+  return { fundMinor, monthlyIncomeMinor: monthlyIncomeFor(fundMinor, payoutFactor(terms, mortality)) };
 }
 
 function pointAt(payments: Payment[], rateBps: number, date: IsoDate): ProjectionPoint {
@@ -174,9 +193,8 @@ export function payoutSchedulePreview(
   incomeEscalationBps: number,
   count: number,
 ): { date: IsoDate; amountMinor: Kobo }[] {
-  const growth = 1 + incomeEscalationBps / 10_000;
   return Array.from({ length: count }, (_, k) => ({
     date: addMonths(firstPaymentDate, k),
-    amountMinor: Math.floor(monthlyIncomeMinor * growth ** Math.floor(k / 12)),
+    amountMinor: incomeForPayment(monthlyIncomeMinor, incomeEscalationBps, k),
   }));
 }

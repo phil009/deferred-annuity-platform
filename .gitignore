@@ -50,6 +50,9 @@ next-env.d.ts
 /supabase/.temp
 /supabase/.branches
 
+# personal notes
+/notes/
+
 # playwright
 /playwright-report
 /test-results

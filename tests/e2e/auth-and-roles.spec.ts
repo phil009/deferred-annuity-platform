@@ -64,6 +64,6 @@ test.describe("authentication and role-based access", () => {
     await page.getByLabel("Email").fill("adaeze.nwosu@mail.example");
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
-    await expect(page).toHaveURL(/127\.0\.0\.1:3000\/dashboard$/);
+    await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/dashboard$/);
   });
 });

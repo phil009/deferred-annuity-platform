@@ -14,6 +14,7 @@ export const PERMISSIONS = [
   "policy:read:own",
   "policy:read:any",
   "contribution:manage:own",
+  "payout-account:manage:own",
   "proof-of-life:submit:own",
   "proof-of-life:review",
   "death:report",
@@ -32,7 +33,14 @@ const STAFF_PERMISSIONS: readonly Permission[] = [
 ];
 
 const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
-  CUSTOMER: ["quote:create", "policy:buy", "policy:read:own", "contribution:manage:own", "proof-of-life:submit:own"],
+  CUSTOMER: [
+    "quote:create",
+    "policy:buy",
+    "policy:read:own",
+    "contribution:manage:own",
+    "payout-account:manage:own",
+    "proof-of-life:submit:own",
+  ],
   OPERATIONS_OFFICER: STAFF_PERMISSIONS,
   // Admins administer the platform but do not buy policies as customers.
   ADMIN: [...STAFF_PERMISSIONS, "user:manage", "rate:manage", "jobs:run"],

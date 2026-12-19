@@ -3,12 +3,18 @@ import { assertPermission, type CurrentUser } from "../auth/guards";
 import type { UnitOfWork } from "../repositories";
 import type { JobSummary } from "../repositories/job-repository";
 import type { ContributionService } from "../services/contribution-service";
+import type { PayoutService } from "../services/payout-service";
+import type { ProofOfLifeService } from "../services/proof-of-life-service";
 import type { PurchaseService } from "../services/purchase-service";
 import { createJobWorker, type DrainResult, type JobHandler } from "./job-worker";
 
 export interface DailyRunSummary {
   contributionsScheduled: number;
+  /** Contribution and proof-of-life reminders. */
   remindersSent: number;
+  policiesSuspended: number;
+  payoutsScheduled: number;
+  checksOpened: number;
   jobsQueued: number;
   jobs: DrainResult;
 }
@@ -22,18 +28,23 @@ export interface DailyRunService {
 
 const contributionPayload = z.object({ contributionId: z.uuid() });
 const policyPayload = z.object({ policyId: z.uuid() });
+const payoutPayload = z.object({ payoutId: z.uuid() });
 
 export function createDailyRun(deps: {
   uow: UnitOfWork;
   clock: () => Date;
   contributions: ContributionService;
   purchase: PurchaseService;
+  payouts: PayoutService;
+  proofOfLife: ProofOfLifeService;
 }): DailyRunService {
   // Payloads are parsed before use: a malformed job fails loudly instead of acting on bad data.
   const handlers: Record<string, JobHandler> = {
     "contribution.collect": (payload) => deps.contributions.collect(contributionPayload.parse(payload).contributionId),
     "payment.reconcile_initial": (payload) =>
       deps.purchase.reconcileInitialPayment(policyPayload.parse(payload).policyId),
+    "payout.start": (payload) => deps.payouts.start(policyPayload.parse(payload).policyId),
+    "payout.pay": (payload) => deps.payouts.pay(payoutPayload.parse(payload).payoutId),
   };
   const worker = createJobWorker({ uow: deps.uow, clock: deps.clock, handlers });
 
@@ -42,11 +53,27 @@ export function createDailyRun(deps: {
       // A person may trigger a run only with `jobs:run`. The cron route passes no actor after checking its secret.
       if (actor) assertPermission(actor, "jobs:run");
 
+      // Suspend first, so nobody whose grace period ended yesterday is paid today.
+      const policiesSuspended = await deps.proofOfLife.suspendOverdue();
+      const startsQueued = await deps.payouts.enqueueStarts();
+      const payoutsScheduled = await deps.payouts.scheduleDue();
+      const payoutsQueued = await deps.payouts.enqueuePayments();
+
       const contributionsScheduled = await deps.contributions.scheduleUpcoming();
-      const remindersSent = await deps.contributions.sendReminders();
-      const jobsQueued = await deps.contributions.enqueueCollections();
+      const collectionsQueued = await deps.contributions.enqueueCollections();
+      const checksOpened = await deps.proofOfLife.openDueChecks();
+      const remindersSent = (await deps.contributions.sendReminders()) + (await deps.proofOfLife.sendReminders());
+
       const jobs = await worker.drain({ workerId, maxJobs });
-      const summary = { contributionsScheduled, remindersSent, jobsQueued, jobs };
+      const summary: DailyRunSummary = {
+        contributionsScheduled,
+        remindersSent,
+        policiesSuspended,
+        payoutsScheduled,
+        checksOpened,
+        jobsQueued: startsQueued + payoutsQueued + collectionsQueued,
+        jobs,
+      };
 
       await deps.uow((r) =>
         r.audit.append({

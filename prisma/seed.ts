@@ -3,8 +3,9 @@
  *
  *   pnpm db:seed
  *
- * Seeds the demo users for each role, the guaranteed rate, and two customers with live
- * policies and realistic contribution histories (relative to today, so the demo stays fresh).
+ * Seeds the demo users for each role, the guaranteed rate, two customers who are saving and
+ * two who receive an income (one with a proof of life due, one suspended for missing it).
+ * Histories are relative to today, so the demo stays fresh.
  * Adaeze is left without a profile so the KYC step of the buy flow can be shown.
  * All people and email addresses are fictional (.example is a reserved TLD).
  */
@@ -14,8 +15,12 @@ import { createClient } from "@supabase/supabase-js";
 import { createHmac } from "node:crypto";
 import { priceQuote } from "../src/domain/annuity/engine";
 import { ILLUSTRATIVE_MAKEHAM } from "../src/domain/annuity/mortality";
+import { incomeAtPayoutStart } from "../src/domain/annuity/outlook";
 import { addDays, addMonths, isoDateToUtc, todayInLagos, type IsoDate } from "../src/domain/calendar";
 import { monthlyDueDates } from "../src/domain/contributions/schedule";
+import { payoutKey, payoutsDue } from "../src/domain/payouts/schedule";
+import { CHECK_INTERVAL_MONTHS, GRACE_DAYS } from "../src/domain/proof-of-life/schedule";
+import { MOCK_PAYOUT_ACCOUNTS } from "../src/server/payments/mock-tokens";
 import { PrismaClient, type Prisma, type Role } from "../src/generated/prisma/client";
 
 function required(name: string): string {
@@ -41,6 +46,8 @@ const DEMO_USERS: { email: string; role: Role }[] = [
   { email: "adaeze.nwosu@mail.example", role: "CUSTOMER" },
   { email: "emeka.adeyemi@mail.example", role: "CUSTOMER" },
   { email: "funmilayo.ojo@mail.example", role: "CUSTOMER" },
+  { email: "ibrahim.musa@mail.example", role: "CUSTOMER" },
+  { email: "grace.etim@mail.example", role: "CUSTOMER" },
 ];
 
 /** Creates the Supabase Auth user, or finds the existing one. */
@@ -96,12 +103,16 @@ interface DemoPolicy {
   lumpSumMinor: number;
   monthlyContributionMinor: number;
   contributionDay: (today: IsoDate) => number;
-  payoutStartDate: IsoDate;
+  payoutStartDate: (today: IsoDate) => IsoDate;
   beneficiaries: { fullName: string; relationship: string; phone: string | null; shareBps: number }[];
   /** How the history looks: which monthly due dates (counted from the newest, 0 = latest) went wrong. */
   missedAgo?: number;
   latestFailed?: boolean;
+  /** Set once income has started: whether the first proof of life is due now, or was missed. */
+  proofOfLife?: "DUE" | "MISSED";
 }
+
+const firstOfMonth = (day: IsoDate): IsoDate => `${day.slice(0, 7)}-01`;
 
 const DEMO_POLICIES: DemoPolicy[] = [
   {
@@ -120,7 +131,7 @@ const DEMO_POLICIES: DemoPolicy[] = [
     lumpSumMinor: 3_000_000_00,
     monthlyContributionMinor: 40_000_00,
     contributionDay: () => 10,
-    payoutStartDate: "2043-10-01",
+    payoutStartDate: () => "2043-10-01",
     beneficiaries: [
       { fullName: "Bisi Adeyemi", relationship: "Spouse", phone: "08034567890", shareBps: 6_000 },
       { fullName: "Tobi Adeyemi", relationship: "Child", phone: null, shareBps: 4_000 },
@@ -145,8 +156,50 @@ const DEMO_POLICIES: DemoPolicy[] = [
     monthlyContributionMinor: 100_000_00,
     // Due two days from now, so running the daily job shows a reminder.
     contributionDay: (today) => Math.min(Number(addDays(today, 2).slice(8)), 28),
-    payoutStartDate: "2050-03-01",
+    payoutStartDate: () => "2050-03-01",
     beneficiaries: [{ fullName: "Kemi Ojo", relationship: "Sibling", phone: "08145678901", shareBps: 10_000 }],
+  },
+  {
+    email: "ibrahim.musa@mail.example",
+    customer: {
+      fullName: "Ibrahim Musa",
+      dateOfBirth: "1961-04-18",
+      phone: "08056781234",
+      addressLine: "15 Ahmadu Bello Way",
+      city: "Kaduna",
+      state: "Kaduna",
+      nin: "45678901234",
+    },
+    policyNumber: "LCA-5FJT-W3VB",
+    monthsAgo: 48,
+    lumpSumMinor: 20_000_000_00,
+    monthlyContributionMinor: 0,
+    contributionDay: () => 1,
+    // Five months of income so far, so the six-month check is open and due next month.
+    payoutStartDate: (today) => addMonths(firstOfMonth(today), -5),
+    beneficiaries: [{ fullName: "Halima Musa", relationship: "Spouse", phone: "08067812345", shareBps: 10_000 }],
+    proofOfLife: "DUE",
+  },
+  {
+    email: "grace.etim@mail.example",
+    customer: {
+      fullName: "Grace Etim",
+      dateOfBirth: "1958-11-30",
+      phone: "07034561278",
+      addressLine: "3 Marian Road",
+      city: "Calabar",
+      state: "Cross River",
+      nin: "56789012345",
+    },
+    policyNumber: "LCA-9XRC-4KDM",
+    monthsAgo: 60,
+    lumpSumMinor: 12_000_000_00,
+    monthlyContributionMinor: 0,
+    contributionDay: () => 1,
+    // The first check was missed and its grace period has ended, so several months are being held.
+    payoutStartDate: (today) => addMonths(firstOfMonth(today), -10),
+    beneficiaries: [{ fullName: "Samuel Etim", relationship: "Child", phone: null, shareBps: 10_000 }],
+    proofOfLife: "MISSED",
   },
 ];
 
@@ -163,13 +216,14 @@ async function seedPolicies() {
 
     const activatedOn = addMonths(today, -demo.monthsAgo);
     const contributionDay = demo.contributionDay(today);
+    const payoutStartDate = demo.payoutStartDate(today);
     const quote = priceQuote(
       {
         valuationDate: activatedOn,
         dateOfBirth: demo.customer.dateOfBirth,
         lumpSumMinor: demo.lumpSumMinor,
         monthlyContributionMinor: demo.monthlyContributionMinor,
-        payoutStartDate: demo.payoutStartDate,
+        payoutStartDate,
       },
       { guaranteedRateBps: rate.guaranteedRateBps, mortality: ILLUSTRATIVE_MAKEHAM },
     );
@@ -195,7 +249,7 @@ async function seedPolicies() {
           dateOfBirth: isoDateToUtc(demo.customer.dateOfBirth),
           lumpSumMinor: BigInt(demo.lumpSumMinor),
           monthlyContributionMinor: BigInt(demo.monthlyContributionMinor),
-          payoutStartDate: isoDateToUtc(demo.payoutStartDate),
+          payoutStartDate: isoDateToUtc(payoutStartDate),
           guaranteedRateBps: rate.guaranteedRateBps,
           projectedFundMinor: BigInt(quote.quote.projectedFundMinor),
           projectedMonthlyIncomeMinor: BigInt(quote.quote.projectedMonthlyIncomeMinor),
@@ -213,7 +267,7 @@ async function seedPolicies() {
           lumpSumMinor: BigInt(demo.lumpSumMinor),
           monthlyContributionMinor: BigInt(demo.monthlyContributionMinor),
           guaranteedRateBps: rate.guaranteedRateBps,
-          payoutStartDate: isoDateToUtc(demo.payoutStartDate),
+          payoutStartDate: isoDateToUtc(payoutStartDate),
           contributionDay,
           activatedAt,
           paymentMethodToken: "tok_mock_success",
@@ -268,23 +322,25 @@ async function seedPolicies() {
           paidAt: activatedAt,
         });
       }
-      const firstKey = `contribution:${policy.id}:${activatedOn.slice(0, 7)}`;
-      rows.push({
-        policyId: policy.id,
-        type: "MONTHLY",
-        amountMinor: BigInt(demo.monthlyContributionMinor),
-        dueDate: isoDateToUtc(activatedOn),
-        status: "PAID",
-        attemptCount: 1,
-        idempotencyKey: firstKey,
-        providerReference: ref(firstKey),
-        paidAt: activatedAt,
-      });
+      if (demo.monthlyContributionMinor > 0) {
+        const key = `contribution:${policy.id}:${activatedOn.slice(0, 7)}`;
+        rows.push({
+          policyId: policy.id,
+          type: "MONTHLY",
+          amountMinor: BigInt(demo.monthlyContributionMinor),
+          dueDate: isoDateToUtc(activatedOn),
+          status: "PAID",
+          attemptCount: 1,
+          idempotencyKey: key,
+          providerReference: ref(key),
+          paidAt: activatedAt,
+        });
+      }
 
-      const due = monthlyDueDates(
-        { activatedOn, contributionDay, payoutStartDate: demo.payoutStartDate },
-        { until: today },
-      );
+      const due =
+        demo.monthlyContributionMinor > 0
+          ? monthlyDueDates({ activatedOn, contributionDay, payoutStartDate }, { until: today })
+          : [];
       due.forEach((dueDate, index) => {
         const ago = due.length - 1 - index;
         const key = `contribution:${policy.id}:${dueDate.slice(0, 7)}`;
@@ -338,6 +394,129 @@ async function seedPolicies() {
           readAt: activatedAt,
         },
       });
+
+      if (demo.proofOfLife) {
+        // Income: fixed on the start date, then paid each month until today or until it was suspended.
+        const { fundMinor, monthlyIncomeMinor } = incomeAtPayoutStart(
+          {
+            activatedOn,
+            lumpSumMinor: demo.lumpSumMinor,
+            monthlyContributionMinor: demo.monthlyContributionMinor,
+            contributionDay,
+            guaranteedRateBps: rate.guaranteedRateBps,
+            incomeEscalationBps: 0,
+            payoutStartDate,
+            dateOfBirth: demo.customer.dateOfBirth,
+          },
+          [{ paidOn: activatedOn, amountMinor: demo.lumpSumMinor }],
+          ILLUSTRATIVE_MAKEHAM,
+        );
+        const income = {
+          firstPaymentDate: payoutStartDate,
+          monthlyAmountMinor: monthlyIncomeMinor,
+          incomeEscalationBps: 0,
+        };
+        const dueDate = addMonths(payoutStartDate, CHECK_INTERVAL_MONTHS);
+        const graceEndsOn = addDays(dueDate, GRACE_DAYS);
+        const suspended = demo.proofOfLife === "MISSED";
+        const startedAt = collectedAt(payoutStartDate);
+        const suspendedAt = collectedAt(addDays(graceEndsOn, 1));
+
+        await tx.payoutSchedule.create({
+          data: {
+            policyId: policy.id,
+            fundAtPayoutStartMinor: BigInt(fundMinor),
+            monthlyAmountMinor: BigInt(monthlyIncomeMinor),
+            firstPaymentDate: isoDateToUtc(payoutStartDate),
+            mortalityTable: ILLUSTRATIVE_MAKEHAM.name,
+            createdAt: startedAt,
+          },
+        });
+        await tx.payout.createMany({
+          data: payoutsDue(income, suspended ? graceEndsOn : today).map(({ periodStart, amountMinor }) => {
+            const key = payoutKey(policy.id, periodStart);
+            return {
+              policyId: policy.id,
+              periodStart: isoDateToUtc(periodStart),
+              amountMinor: BigInt(amountMinor),
+              idempotencyKey: key,
+              status: "PAID" as const,
+              attemptCount: 1,
+              providerReference: ref(key),
+              paidAt: collectedAt(periodStart),
+            };
+          }),
+        });
+        await tx.proofOfLifeCheck.create({
+          data: {
+            policyId: policy.id,
+            dueDate: isoDateToUtc(dueDate),
+            graceEndsOn: isoDateToUtc(graceEndsOn),
+            status: demo.proofOfLife,
+            reminderSentAt: suspended ? collectedAt(dueDate) : null,
+          },
+        });
+
+        const steps = [
+          {
+            from: "ACTIVE_ACCUMULATING" as const,
+            to: "PAYOUT_ACTIVE" as const,
+            reason: "Payout start date reached",
+            action: "policy.payout_started",
+            at: startedAt,
+          },
+          ...(suspended
+            ? [
+                {
+                  from: "PAYOUT_ACTIVE" as const,
+                  to: "PAYOUT_SUSPENDED" as const,
+                  reason: `Proof of life due ${dueDate} was not received`,
+                  action: "policy.payouts_suspended",
+                  at: suspendedAt,
+                },
+              ]
+            : []),
+        ];
+        for (const { from, to, reason, action, at } of steps) {
+          await tx.policyStatusHistory.create({
+            data: { policyId: policy.id, fromStatus: from, toStatus: to, reason, createdAt: at },
+          });
+          await tx.auditLog.create({
+            data: {
+              action,
+              entityType: "policy",
+              entityId: policy.id,
+              metadata: { from, to, seeded: true },
+              createdAt: at,
+            },
+          });
+        }
+        await tx.policy.update({
+          where: { id: policy.id },
+          data: {
+            status: steps.at(-1)!.to,
+            version: { increment: steps.length },
+            payoutStartedAt: startedAt,
+            payoutAccountToken: MOCK_PAYOUT_ACCOUNTS.valid,
+          },
+        });
+        await tx.notification.create({
+          data: suspended
+            ? {
+                userId: user.id,
+                type: "payout.suspended",
+                title: "Your income is paused",
+                body: `We did not receive your proof of life for policy ${demo.policyNumber}. Upload it on your policy page: once approved, payments restart and we pay every month you missed.`,
+                createdAt: suspendedAt,
+              }
+            : {
+                userId: user.id,
+                type: "proof_of_life.due",
+                title: "Proof of life needed",
+                body: `To keep your income from policy ${demo.policyNumber} flowing, please upload a selfie or an ID document on your policy page.`,
+              },
+        });
+      }
       console.log(`  ${demo.policyNumber} for ${demo.email}: ${rows.length} contributions since ${activatedOn}`);
     });
   }

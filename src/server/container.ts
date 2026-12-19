@@ -3,17 +3,21 @@ import { env } from "./env";
 import { newPolicyNumber } from "./ids";
 import { mockKycVerifier, ninHasher } from "./kyc/kyc-verifier";
 import { MockPaymentGateway } from "./payments/mock-payment-gateway";
+import { MockPayoutGateway } from "./payments/mock-payout-gateway";
 import { prismaUnitOfWork } from "./repositories/prisma-unit-of-work";
 import { createDailyRun } from "./jobs/daily-run";
 import { createAuthService } from "./services/auth-service";
 import { createContributionService } from "./services/contribution-service";
 import { createNotificationService } from "./services/notification-service";
+import { createPayoutService } from "./services/payout-service";
 import { createPolicyService } from "./services/policy-service";
 import type { Features } from "./services/pricing";
+import { createProofOfLifeService } from "./services/proof-of-life-service";
 import { createPurchaseService } from "./services/purchase-service";
 import { createQuoteService } from "./services/quote-service";
 import { createUserAdminService } from "./services/user-admin-service";
 import { supabaseAuthProvider } from "./supabase/supabase-auth-provider";
+import { supabaseDocumentStorage } from "./supabase/supabase-document-storage";
 
 /**
  * Composition root: the only place production implementations are wired together.
@@ -38,6 +42,8 @@ const purchase = createPurchaseService({
   newPolicyNumber,
 });
 const contributions = createContributionService({ uow: prismaUnitOfWork, clock, payments });
+const payouts = createPayoutService({ uow: prismaUnitOfWork, clock, gateway: new MockPayoutGateway() });
+const proofOfLife = createProofOfLifeService({ uow: prismaUnitOfWork, clock, storage: supabaseDocumentStorage });
 
 export const services = {
   auth: createAuthService({ provider: supabaseAuthProvider, uow: prismaUnitOfWork }),
@@ -47,7 +53,9 @@ export const services = {
   notifications: createNotificationService({ uow: prismaUnitOfWork, clock }),
   purchase,
   contributions,
-  dailyRun: createDailyRun({ uow: prismaUnitOfWork, clock, contributions, purchase }),
+  payouts,
+  proofOfLife,
+  dailyRun: createDailyRun({ uow: prismaUnitOfWork, clock, contributions, purchase, payouts, proofOfLife }),
 };
 
 export { features };

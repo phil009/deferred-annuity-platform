@@ -14,9 +14,10 @@ export function RunJobsForm() {
       {state.status === "error" && <Alert tone="error">{state.message}</Alert>}
       {state.status === "success" && (
         <Alert tone="success">
-          Scheduled {state.data.contributionsScheduled} contributions, sent {state.data.remindersSent} reminders and
-          queued {state.data.jobsQueued} jobs: {state.data.jobs.succeeded} succeeded, {state.data.jobs.retrying} will
-          retry, {state.data.jobs.dead} failed permanently.
+          Scheduled {state.data.contributionsScheduled} contributions and {state.data.payoutsScheduled} payouts, opened{" "}
+          {state.data.checksOpened} proof-of-life checks, suspended {state.data.policiesSuspended} policies, sent{" "}
+          {state.data.remindersSent} reminders and queued {state.data.jobsQueued} jobs: {state.data.jobs.succeeded}{" "}
+          succeeded, {state.data.jobs.retrying} will retry, {state.data.jobs.dead} failed permanently.
         </Alert>
       )}
     </form>

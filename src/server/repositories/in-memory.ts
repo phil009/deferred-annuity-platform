@@ -3,10 +3,13 @@ import { compareDates } from "@/domain/calendar";
 import type { AuditEntryInput, AuditRepository } from "./audit-repository";
 import type { ContributionRecord, ContributionRepository, NewContribution } from "./contribution-repository";
 import type { CustomerRecord, CustomerRepository, NewCustomer } from "./customer-repository";
+import type { DocumentRecord, DocumentRepository, NewDocument } from "./document-repository";
 import type { Repositories, UnitOfWork } from "./index";
 import type { JobRepository, JobSummary } from "./job-repository";
 import type { NotificationRecord, NotificationRepository } from "./notification-repository";
+import type { PayoutRecord, PayoutRepository, PayoutScheduleRecord } from "./payout-repository";
 import type { PolicyRecord, PolicyRepository } from "./policy-repository";
+import type { ProofOfLifeRecord, ProofOfLifeRepository } from "./proof-of-life-repository";
 import type { RateRecord, RateRepository } from "./rate-repository";
 import type { AppUserRecord, UserRepository } from "./user-repository";
 
@@ -29,6 +32,10 @@ export class InMemoryStore {
   contributions = new Map<string, ContributionRecord>();
   notifications: NotificationRecord[] = [];
   jobs = new Map<string, StoredJob>();
+  payoutSchedules = new Map<string, PayoutScheduleRecord>();
+  payouts = new Map<string, PayoutRecord>();
+  checks = new Map<string, ProofOfLifeRecord>();
+  documents: (NewDocument & DocumentRecord)[] = [];
 
   snapshot() {
     return structuredClone({
@@ -41,6 +48,10 @@ export class InMemoryStore {
       contributions: this.contributions,
       notifications: this.notifications,
       jobs: this.jobs,
+      payoutSchedules: this.payoutSchedules,
+      payouts: this.payouts,
+      checks: this.checks,
+      documents: this.documents,
     });
   }
 
@@ -146,6 +157,7 @@ function policyRepository(store: InMemoryStore): PolicyRepository {
         status: "QUOTED",
         activatedAt: null,
         paymentMethodToken: null,
+        payoutAccountToken: null,
         version: 0,
         createdAt: store.clock(),
         quote: {
@@ -197,9 +209,15 @@ function policyRepository(store: InMemoryStore): PolicyRepository {
       const p = store.policies.get(id);
       if (p) store.policies.set(id, { ...p, paymentMethodToken: token });
     },
-    async listByStatus(status, take) {
+    async setPayoutAccount(id, token) {
+      const p = store.policies.get(id);
+      if (p) store.policies.set(id, { ...p, payoutAccountToken: token });
+    },
+    async listByStatus(status, { take, afterId = "", payoutStartsBy }) {
       return [...store.policies.values()]
-        .filter((p) => p.status === status)
+        .filter((p) => p.status === status && p.id > afterId)
+        .filter((p) => !payoutStartsBy || p.payoutStartDate <= payoutStartsBy)
+        .sort((a, b) => (a.id < b.id ? -1 : 1))
         .slice(0, take)
         .map((p) => structuredClone(p));
     },
@@ -444,6 +462,172 @@ function jobRepository(store: InMemoryStore): JobRepository {
   };
 }
 
+function payoutRepository(store: InMemoryStore): PayoutRepository {
+  const all = () => [...store.payouts.values()].sort((a, b) => a.periodStart.localeCompare(b.periodStart));
+  const update = (id: string, patch: Partial<PayoutRecord>) => {
+    const p = store.payouts.get(id);
+    if (p) store.payouts.set(id, { ...p, ...patch, updatedAt: store.clock() });
+  };
+  const isPaying = (p: PayoutRecord) => store.policies.get(p.policyId)?.status === "PAYOUT_ACTIVE";
+  return {
+    async createSchedule(schedule) {
+      if (store.payoutSchedules.has(schedule.policyId)) throw new Error("unique constraint violated: policy_id");
+      store.payoutSchedules.set(schedule.policyId, { ...schedule });
+    },
+    async findSchedule(policyId) {
+      const s = store.payoutSchedules.get(policyId);
+      return s ? { ...s } : null;
+    },
+    async scheduleMany(items) {
+      let count = 0;
+      for (const item of items) {
+        if (all().some((p) => p.idempotencyKey === item.idempotencyKey)) continue;
+        const id = randomUUID();
+        store.payouts.set(id, {
+          ...item,
+          id,
+          status: "PENDING",
+          attemptCount: 0,
+          nextAttemptAt: null,
+          providerReference: null,
+          failureReason: null,
+          paidAt: null,
+          updatedAt: store.clock(),
+        });
+        count++;
+      }
+      return count;
+    },
+    async findById(id) {
+      const p = store.payouts.get(id);
+      return p ? { ...p } : null;
+    },
+    async listByPolicy(policyId) {
+      return all().filter((p) => p.policyId === policyId);
+    },
+    async listPayable({ now, staleBefore, take }) {
+      return all()
+        .filter(
+          (p) =>
+            (p.status === "PENDING" && isPaying(p)) ||
+            (p.status === "FAILED" && isPaying(p) && (p.nextAttemptAt === null || p.nextAttemptAt <= now)) ||
+            (p.status === "PROCESSING" && p.updatedAt < staleBefore),
+        )
+        .slice(0, take);
+    },
+    async claim(id) {
+      const p = store.payouts.get(id);
+      if (!p || !isPaying(p) || (p.status !== "PENDING" && p.status !== "FAILED")) return false;
+      update(id, {
+        status: "PROCESSING",
+        attemptCount: p.attemptCount + 1,
+        failureReason: null,
+        nextAttemptAt: null,
+      });
+      return true;
+    },
+    async reclaimStale(id, staleBefore) {
+      const p = store.payouts.get(id);
+      if (!p || p.status !== "PROCESSING" || p.updatedAt >= staleBefore) return false;
+      update(id, {});
+      return true;
+    },
+    async markPaid(id, { providerReference, paidAt }) {
+      if (store.payouts.get(id)?.status === "PROCESSING") update(id, { status: "PAID", providerReference, paidAt });
+    },
+    async markFailed(id, reason, nextAttemptAt) {
+      if (store.payouts.get(id)?.status === "PROCESSING") {
+        update(id, { status: "FAILED", failureReason: reason, nextAttemptAt });
+      }
+    },
+    async retrySoon(policyId) {
+      const failed = all().filter((p) => p.policyId === policyId && p.status === "FAILED");
+      failed.forEach((p) => update(p.id, { nextAttemptAt: null }));
+      return failed.length;
+    },
+  };
+}
+
+function proofOfLifeRepository(store: InMemoryStore): ProofOfLifeRepository {
+  const all = () => [...store.checks.values()].map((c) => ({ ...c }));
+  const unanswered = (c: ProofOfLifeRecord) => c.status === "DUE" || c.status === "REJECTED";
+  return {
+    async open({ policyId, dueDate, graceEndsOn }) {
+      if (all().some((c) => c.policyId === policyId && c.dueDate === dueDate)) return false;
+      const id = randomUUID();
+      store.checks.set(id, {
+        id,
+        policyId,
+        dueDate,
+        graceEndsOn,
+        status: "DUE",
+        submittedAt: null,
+        reviewedById: null,
+        reviewedAt: null,
+        reviewNote: null,
+        reminderSentAt: null,
+      });
+      return true;
+    },
+    async findById(id) {
+      const c = store.checks.get(id);
+      return c ? { ...c } : null;
+    },
+    async listByPolicy(policyId) {
+      return all()
+        .filter((c) => c.policyId === policyId)
+        .sort((a, b) => b.dueDate.localeCompare(a.dueDate));
+    },
+    async listSubmitted(take) {
+      return all()
+        .filter((c) => c.status === "SUBMITTED")
+        .sort((a, b) => a.submittedAt!.getTime() - b.submittedAt!.getTime())
+        .slice(0, take);
+    },
+    async listNeedingReminder(today) {
+      return all().filter(
+        (c) => unanswered(c) && c.reminderSentAt === null && c.dueDate <= today && c.graceEndsOn >= today,
+      );
+    },
+    async listPastGrace(today) {
+      return all().filter(
+        (c) => unanswered(c) && c.graceEndsOn < today && store.policies.get(c.policyId)?.status === "PAYOUT_ACTIVE",
+      );
+    },
+    async markReminded(id, at) {
+      const c = store.checks.get(id);
+      if (c && c.reminderSentAt === null) store.checks.set(id, { ...c, reminderSentAt: at });
+    },
+    async change({ id, from, to, submittedAt, graceEndsOn, review }) {
+      const c = store.checks.get(id);
+      if (!c || !from.includes(c.status)) return false;
+      store.checks.set(id, {
+        ...c,
+        status: to,
+        ...(submittedAt ? { submittedAt } : {}),
+        ...(graceEndsOn ? { graceEndsOn } : {}),
+        ...review,
+      });
+      return true;
+    },
+  };
+}
+
+function documentRepository(store: InMemoryStore): DocumentRepository {
+  return {
+    async create(input) {
+      if (store.documents.some((d) => d.storageKey === input.storageKey)) throw new Error("unique constraint violated");
+      store.documents.push({ ...input, id: randomUUID(), createdAt: store.clock() });
+    },
+    async findById(id) {
+      return store.documents.find((d) => d.id === id) ?? null;
+    },
+    async listByCheck(checkId) {
+      return store.documents.filter((d) => d.proofOfLifeCheckId === checkId).reverse();
+    },
+  };
+}
+
 export function inMemoryRepositories(store: InMemoryStore): Repositories {
   return {
     users: userRepository(store),
@@ -454,6 +638,9 @@ export function inMemoryRepositories(store: InMemoryStore): Repositories {
     contributions: contributionRepository(store),
     notifications: notificationRepository(store),
     jobs: jobRepository(store),
+    payouts: payoutRepository(store),
+    proofOfLife: proofOfLifeRepository(store),
+    documents: documentRepository(store),
   };
 }
 

@@ -1,15 +1,19 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { CurrentUser } from "../auth/guards";
+import { InMemoryDocumentStorage } from "../documents/document-storage";
 import { AppError } from "../errors";
 import { createDailyRun } from "../jobs/daily-run";
 import { mockKycVerifier } from "../kyc/kyc-verifier";
 import { MOCK_TOKENS, MockPaymentGateway } from "../payments/mock-payment-gateway";
+import { MockPayoutGateway } from "../payments/mock-payout-gateway";
 import type { PaymentGateway } from "../payments/payment-gateway";
 import { InMemoryStore, inMemoryUnitOfWork } from "../repositories/in-memory";
 import type { PolicyRecord } from "../repositories/policy-repository";
 import { createContributionService } from "./contribution-service";
 import { createNotificationService } from "./notification-service";
+import { createPayoutService } from "./payout-service";
 import { createPolicyService } from "./policy-service";
+import { createProofOfLifeService } from "./proof-of-life-service";
 import { createPurchaseService } from "./purchase-service";
 
 const HOUR = 60 * 60 * 1000;
@@ -44,7 +48,9 @@ function services() {
     newPolicyNumber: () => `LCA-TEST-${store.policies.size + 1}`,
   });
   const contributions = createContributionService({ uow, clock, payments });
-  const daily = createDailyRun({ uow, clock, contributions, purchase });
+  const payouts = createPayoutService({ uow, clock, gateway: new MockPayoutGateway() });
+  const proofOfLife = createProofOfLifeService({ uow, clock, storage: new InMemoryDocumentStorage() });
+  const daily = createDailyRun({ uow, clock, contributions, purchase, payouts, proofOfLife });
   return { purchase, contributions, daily };
 }
 
@@ -192,7 +198,7 @@ describe("collection", () => {
     expect(await runAt(0)).toMatchObject({
       status: "FAILED",
       attemptCount: 1,
-      nextAttemptAt: new Date(day0.getTime() + DAY),
+      nextAttemptAt: new Date("2027-01-05T23:00:00Z"), // the start of 6 January in Lagos
     });
     expect(await runAt(0.5)).toMatchObject({ attemptCount: 1 }); // not yet due a retry
     expect(await runAt(1)).toMatchObject({ status: "FAILED", attemptCount: 2 });
@@ -269,6 +275,23 @@ describe("collection", () => {
     expect(monthly(policy.id)[0].status).toBe("PROCESSING");
 
     now = new Date(now.getTime() + 20 * 60 * 1000);
+    await runDaily();
+    expect(monthly(policy.id)[0]).toMatchObject({ status: "PAID", attemptCount: 1 });
+    expect(gateway.charges).toHaveLength(1);
+  });
+
+  it("still recovers when a resumed charge also fails and the next try comes too early", async () => {
+    const { policy } = await activePolicy();
+    payments = { charge: () => Promise.reject(new Error("provider is down")) };
+    now = at("2027-01-05");
+    await runDaily();
+    now = new Date(now.getTime() + 20 * 60 * 1000);
+    await runDaily(); // resumed, still down
+    now = new Date(now.getTime() + 10 * 60 * 1000);
+    await runDaily(); // too early to take over
+
+    payments = gateway;
+    now = at("2027-01-06");
     await runDaily();
     expect(monthly(policy.id)[0]).toMatchObject({ status: "PAID", attemptCount: 1 });
     expect(gateway.charges).toHaveLength(1);

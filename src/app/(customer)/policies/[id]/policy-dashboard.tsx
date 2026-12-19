@@ -6,6 +6,7 @@ import type { ContributionStatus } from "@/server/repositories/contribution-repo
 import type { PolicyDetail } from "@/server/services/policy-service";
 import { formatDate, Row } from "./format";
 import { PaymentMethodForm, PayNowButton } from "./contribution-controls";
+import { PayoutAccountForm } from "./income-controls";
 
 const CONTRIBUTION_BADGE: Record<ContributionStatus, { label: string; className: string }> = {
   SCHEDULED: { label: "Scheduled", className: "bg-sky-100 text-sky-800" },
@@ -18,7 +19,7 @@ const CONTRIBUTION_BADGE: Record<ContributionStatus, { label: string; className:
 
 /** The customer's view of a live policy: where it stands today and where it is heading. */
 export function PolicyDashboard({ detail, isOwner }: { detail: PolicyDetail; isOwner: boolean }) {
-  const { policy, contributions, payoutPreview, paymentMethod, today } = detail;
+  const { policy, contributions, payoutPreview, paymentMethod, payoutAccount, today } = detail;
   const outlook = detail.outlook!;
   const failed = contributions.filter((c) => c.status === "FAILED");
   const missed = contributions.filter((c) => c.status === "MISSED");
@@ -141,6 +142,14 @@ export function PolicyDashboard({ detail, isOwner }: { detail: PolicyDetail; isO
                 ))}
               </tbody>
             </table>
+            {isOwner && (
+              <div className="mt-4 border-t border-slate-100 pt-4">
+                <p className="mb-2 text-sm text-slate-700">
+                  Will be paid into: <strong>{payoutAccount}</strong>
+                </p>
+                <PayoutAccountForm policyId={policy.id} />
+              </div>
+            )}
           </Card>
 
           <Card title="Beneficiaries">

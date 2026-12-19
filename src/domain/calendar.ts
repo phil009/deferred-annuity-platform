@@ -80,6 +80,11 @@ export function todayInLagos(now: Date): IsoDate {
   return format(lagos.getUTCFullYear(), lagos.getUTCMonth() + 1, lagos.getUTCDate());
 }
 
+/** The instant a calendar day begins in Lagos. */
+export function startOfDayInLagos(date: IsoDate): Date {
+  return new Date(isoDateToUtc(date).getTime() - 60 * 60 * 1000);
+}
+
 /** A calendar date as a UTC-midnight Date, the form Prisma uses for DATE columns. */
 export function isoDateToUtc(date: IsoDate): Date {
   const [y, m, d] = parts(date);

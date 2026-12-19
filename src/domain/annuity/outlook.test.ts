@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { priceQuote } from "./engine";
 import { ILLUSTRATIVE_MAKEHAM } from "./mortality";
-import { fundValue, payoutSchedulePreview, policyOutlook, projectForward, type PolicyTerms } from "./outlook";
+import {
+  fundValue,
+  incomeAtPayoutStart,
+  payoutSchedulePreview,
+  policyOutlook,
+  projectForward,
+  type PolicyTerms,
+} from "./outlook";
 
 const NAIRA = 100;
 
@@ -158,5 +165,30 @@ describe("payoutSchedulePreview", () => {
     const schedule = payoutSchedulePreview("2046-06-01", 100_001, 300, 13);
     expect(schedule[11].amountMinor).toBe(100_001);
     expect(schedule[12]).toEqual({ date: "2047-06-01", amountMinor: 103_001 });
+  });
+});
+
+describe("incomeAtPayoutStart", () => {
+  const start = terms.payoutStartDate;
+
+  it("fixes the income the dashboard was projecting the day before", () => {
+    const payments = paidOnSchedule("2046-05-31");
+    const before = policyOutlook(terms, payments, "2046-05-31", ILLUSTRATIVE_MAKEHAM);
+    const fixed = incomeAtPayoutStart(terms, payments, ILLUSTRATIVE_MAKEHAM);
+    expect(Math.abs(fixed.fundMinor - before.projectedFundMinor)).toBeLessThanOrEqual(10 * NAIRA);
+    expect(Math.abs(fixed.monthlyIncomeMinor - before.projectedMonthlyIncomeMinor)).toBeLessThanOrEqual(NAIRA);
+  });
+
+  it("values the fund on the payout start date, even if the job runs days later", () => {
+    const payments = paidOnSchedule("2046-05-31");
+    expect(incomeAtPayoutStart(terms, payments, ILLUSTRATIVE_MAKEHAM).fundMinor).toBe(fundValue(payments, 800, start));
+  });
+
+  it("counts money received just after the start at face value: nothing paid in is lost", () => {
+    const payments = paidOnSchedule("2046-05-31");
+    const late = [...payments, { paidOn: "2046-06-03", amountMinor: 50_000 * NAIRA }];
+    expect(incomeAtPayoutStart(terms, late, ILLUSTRATIVE_MAKEHAM).fundMinor).toBe(
+      incomeAtPayoutStart(terms, payments, ILLUSTRATIVE_MAKEHAM).fundMinor + 50_000 * NAIRA,
+    );
   });
 });

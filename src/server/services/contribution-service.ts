@@ -6,9 +6,10 @@ import { isLive } from "@/domain/policy/status";
 import { assertPermission, type CurrentUser } from "../auth/guards";
 import { AppError, notFound } from "../errors";
 import type { ChargeResult, PaymentGateway } from "../payments/payment-gateway";
-import type { Repositories, UnitOfWork } from "../repositories";
+import type { UnitOfWork } from "../repositories";
 import type { ContributionRecord } from "../repositories/contribution-repository";
 import type { PolicyRecord } from "../repositories/policy-repository";
+import { formatDay, ownerUserId, policiesByStatus } from "./batch";
 import { STALE_PROCESSING_MS } from "./purchase-service";
 
 export type CollectOutcome = "paid" | "failed" | "missed" | "skipped" | "cancelled";
@@ -33,21 +34,7 @@ export interface ContributionDeps {
   payments: PaymentGateway;
 }
 
-const formatDay = (iso: string) =>
-  new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-NG", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  });
-
 export function createContributionService(deps: ContributionDeps): ContributionService {
-  async function ownerUserId(repos: Repositories, policy: PolicyRecord): Promise<string> {
-    const customer = await repos.customers.findById(policy.customerId);
-    if (!customer) throw new Error(`policy ${policy.id} has no customer`);
-    return customer.userId;
-  }
-
   /** Claim, charge outside any transaction, record. Shared by the scheduled job and "pay now". */
   async function collectOne(contributionId: string, actor: CurrentUser | null): Promise<CollectOutcome> {
     const now = deps.clock();
@@ -203,9 +190,8 @@ export function createContributionService(deps: ContributionDeps): ContributionS
   return {
     async scheduleUpcoming() {
       const today = todayInLagos(deps.clock());
-      const policies = await deps.uow((r) => r.policies.listByStatus("ACTIVE_ACCUMULATING", 1000));
       let created = 0;
-      for (const policy of policies) {
+      for await (const policy of policiesByStatus(deps.uow, "ACTIVE_ACCUMULATING")) {
         if (policy.monthlyContributionMinor === 0 || !policy.activatedAt) continue;
         created += await deps.uow(async (repos) => {
           const activatedOn = todayInLagos(policy.activatedAt!);
@@ -261,6 +247,8 @@ export function createContributionService(deps: ContributionDeps): ContributionS
         const policies = new Map<string, PolicyRecord | null>();
         let queued = 0;
         for (const c of work) {
+          // Includes when it got stuck, so a resume that ran too early does not use up the only one.
+          const stuckSince = c.updatedAt.getTime();
           if (!policies.has(c.policyId)) policies.set(c.policyId, await repos.policies.findById(c.policyId));
           const policy = policies.get(c.policyId);
           if (!policy) continue;
@@ -271,13 +259,13 @@ export function createContributionService(deps: ContributionDeps): ContributionS
             job = {
               type: "payment.reconcile_initial",
               payload: { policyId: policy.id },
-              dedupeKey: `reconcile-initial:${policy.id}:${c.attemptCount}`,
+              dedupeKey: `reconcile-initial:${policy.id}:${c.attemptCount}:${stuckSince}`,
             };
           } else if (c.status === "PROCESSING") {
             job = {
               type: "contribution.collect",
               payload: { contributionId: c.id },
-              dedupeKey: `collect:${c.id}:resume:${c.attemptCount}`,
+              dedupeKey: `collect:${c.id}:resume:${c.attemptCount}:${stuckSince}`,
             };
           } else if (awaitingFirstPayment) {
             continue; // first payments are only ever taken at the checkout, with the customer present
