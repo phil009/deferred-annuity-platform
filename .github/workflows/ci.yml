@@ -1,10 +1,9 @@
-# Runs on every pull request, and again as the gate in front of each deployment (deploy.yml).
-# It needs no repository secrets, so it is safe for pull requests from forks.
+# Runs on every pull request. Branch protection makes it required, so only code that passes reaches main,
+# and Vercel deploys main (see vercel.json). It needs no repository secrets, so it is safe for forks.
 name: CI
 
 on:
   pull_request:
-  workflow_call:
 
 permissions:
   contents: read
