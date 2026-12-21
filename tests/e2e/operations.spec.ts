@@ -41,6 +41,12 @@ test.beforeAll(async () => {
        VALUES ($1, $2, $3, 'ACTIVE_ACCUMULATING', 500000000, 0, 800, '2045-01-01', 1, now() - interval '13 months', now())`,
       [policyId, policyNumber, customerId],
     );
+    // Every real policy names someone. Without this, the Claims System refuses the claim.
+    await client.query(
+      `INSERT INTO beneficiaries (id, policy_id, full_name, relationship, share_bps)
+       VALUES ($1, $2, $3, 'Spouse', 10000)`,
+      [randomUUID(), policyId, `Beneficiary Example ${suffix}`],
+    );
     await client.query(
       `INSERT INTO contributions (id, policy_id, type, amount_minor, due_date, status, idempotency_key, paid_at, updated_at)
        VALUES ($1, $2, 'LUMP_SUM', 500000000, now() - interval '13 months', 'PAID', $3, now() - interval '13 months', now())`,

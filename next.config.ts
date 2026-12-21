@@ -36,6 +36,9 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // The app is opened at 127.0.0.1 so its cookies stay apart from LifeCore Claims on localhost.
+  // `next dev` only trusts localhost by default and would block its own scripts there.
+  allowedDevOrigins: ["127.0.0.1"],
   cacheComponents: true,
   partialPrefetching: true,
   experimental: {

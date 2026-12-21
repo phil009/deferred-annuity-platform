@@ -52,7 +52,7 @@ flowchart TD
 - **Services receive their dependencies.** [container.ts](src/server/container.ts) is the only file that chooses real implementations. Replacing a mock provider means changing that file and adding an adapter.
 - **Money is integer kobo, rates are basis points**, and calendar dates are worked out in Lagos time.
 - **Work is queued in Postgres.** Workers claim jobs with `FOR UPDATE SKIP LOCKED`, so runs can overlap safely.
-- **Claims belong to another system.** Reporting a death saves a `ClaimRaised` event in the same transaction (a transactional outbox). Nothing collects these events yet.
+- **Claims belong to another system.** Reporting a death saves a `ClaimRaised` event in the same transaction (a transactional outbox). A sender then delivers it to the separate LifeCore Claims app, and keeps retrying with growing waits until it is accepted. Claims calls back for the names on the policy. Contract tests check our events against the validator Claims runs.
 
 ### Never paying twice
 
@@ -123,18 +123,19 @@ Third-party actions are pinned to a commit. Setup, rollback and first-time produ
 
 ## Security decisions
 
-| Decision                                                                        | Why                                                                                                                         |
-| ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Services check permission and ownership on every call                           | Hiding a page or button is not access control. The redirect in `proxy.ts` is only a convenience.                            |
-| Roles live in our `users` table, not the login token                            | Users can edit part of their own token's profile data.                                                                      |
-| Row-level security is on for every table, with no policies                      | Supabase exposes tables over HTTP. The browser's key can read nothing; all access goes through the server.                  |
-| The audit log and status history are append-only, enforced by database triggers | Application code can't quietly rewrite history. Audit entries hold no names or contact details, since they can't be erased. |
-| The national ID number is stored as a keyed hash plus its last four digits      | Matching still works, and a leaked table doesn't reveal the numbers.                                                        |
-| Only payment tokens are stored                                                  | Card and account numbers never reach our database.                                                                          |
-| Evidence files are private, opened by links that last 60 seconds                | Uploads are limited to 4 MB and identified by content, not by file name.                                                    |
-| Database connections off the local machine need a verified certificate          | The Postgres driver otherwise connects unencrypted without warning.                                                         |
-| The cron route needs a secret, compared in constant time                        | With no secret configured it refuses everyone.                                                                              |
-| Security headers include a Content-Security-Policy                              | It allows inline scripts, which Next.js needs for prerendered pages. Third-party scripts and framing are blocked.           |
+| Decision                                                                                             | Why                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Services check permission and ownership on every call                                                | Hiding a page or button is not access control. The redirect in `proxy.ts` is only a convenience.                                                                    |
+| Roles live in our `users` table, not the login token                                                 | Users can edit part of their own token's profile data.                                                                                                              |
+| Row-level security is on for every table, with no policies                                           | Supabase exposes tables over HTTP. The browser's key can read nothing; all access goes through the server.                                                          |
+| The audit log and status history are append-only, enforced by database triggers                      | Application code can't quietly rewrite history. Audit entries hold no names or contact details, since they can't be erased.                                         |
+| The national ID number is stored as a keyed hash plus its last four digits                           | Matching still works, and a leaked table doesn't reveal the numbers.                                                                                                |
+| Only payment tokens are stored                                                                       | Card and account numbers never reach our database.                                                                                                                  |
+| Evidence files are private, opened by links that last 60 seconds                                     | Uploads are limited to 4 MB and identified by content, not by file name.                                                                                            |
+| Database connections off the local machine need a verified certificate                               | The Postgres driver otherwise connects unencrypted without warning.                                                                                                 |
+| Events sent to the Claims System are signed with a timestamp, and its lookup uses a different secret | Claims can tell our events from forgeries and refuses old ones. The lookup answers only for policies that raised a claim, leaves out phone numbers, and is audited. |
+| The cron route needs a secret, compared in constant time                                             | With no secret configured it refuses everyone.                                                                                                                      |
+| Security headers include a Content-Security-Policy                                                   | It allows inline scripts, which Next.js needs for prerendered pages. Third-party scripts and framing are blocked.                                                   |
 
 ## Known limits
 

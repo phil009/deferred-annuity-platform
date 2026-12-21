@@ -97,7 +97,9 @@ function ClaimCard({ policy, events }: { policy: PolicyRecord; events: DomainEve
             Raised {formatInstant(claim.occurredAt)}.{" "}
             {claim.publishedAt
               ? `Delivered to the Claims System ${formatInstant(claim.publishedAt)}.`
-              : "Waiting to be collected by the Claims System."}
+              : claim.failedAt
+                ? "The Claims System refused it. A developer needs to look at the audit log."
+                : "Waiting to be delivered to the Claims System."}
           </p>
           <dl className="grid gap-x-6 text-sm sm:grid-cols-2">
             {policy.dateOfDeath && <Row label="Date of death" value={formatDate(policy.dateOfDeath)} />}

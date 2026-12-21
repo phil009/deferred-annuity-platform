@@ -2,6 +2,7 @@ import { z } from "zod";
 import { assertPermission, type CurrentUser } from "../auth/guards";
 import type { UnitOfWork } from "../repositories";
 import type { JobSummary } from "../repositories/job-repository";
+import type { EventDelivery } from "../integrations/claims/event-delivery";
 import type { ContributionService } from "../services/contribution-service";
 import type { PayoutService } from "../services/payout-service";
 import type { ProofOfLifeService } from "../services/proof-of-life-service";
@@ -17,6 +18,8 @@ export interface DailyRunSummary {
   checksOpened: number;
   jobsQueued: number;
   jobs: DrainResult;
+  /** Sent to the Claims System on this run. */
+  eventsDelivered: number;
 }
 
 export interface DailyRunService {
@@ -37,6 +40,8 @@ export function createDailyRun(deps: {
   purchase: PurchaseService;
   payouts: PayoutService;
   proofOfLife: ProofOfLifeService;
+  /** Optional, so tests about the other steps need not set it up. */
+  events?: EventDelivery;
 }): DailyRunService {
   // Payloads are parsed before use: a malformed job fails loudly instead of acting on bad data.
   const handlers: Record<string, JobHandler> = {
@@ -65,6 +70,8 @@ export function createDailyRun(deps: {
       const remindersSent = (await deps.contributions.sendReminders()) + (await deps.proofOfLife.sendReminders());
 
       const jobs = await worker.drain({ workerId, maxJobs });
+      // Last, so events the jobs above raised (a payment settling after a death) go out today.
+      const delivery = await deps.events?.deliver();
       const summary: DailyRunSummary = {
         contributionsScheduled,
         remindersSent,
@@ -73,6 +80,7 @@ export function createDailyRun(deps: {
         checksOpened,
         jobsQueued: startsQueued + payoutsQueued + collectionsQueued,
         jobs,
+        eventsDelivered: delivery?.delivered ?? 0,
       };
 
       await deps.uow((r) =>

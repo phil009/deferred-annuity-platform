@@ -17,7 +17,8 @@ export function RunJobsForm() {
           Scheduled {state.data.contributionsScheduled} contributions and {state.data.payoutsScheduled} payouts, opened{" "}
           {state.data.checksOpened} proof-of-life checks, suspended {state.data.policiesSuspended} policies, sent{" "}
           {state.data.remindersSent} reminders and queued {state.data.jobsQueued} jobs: {state.data.jobs.succeeded}{" "}
-          succeeded, {state.data.jobs.retrying} will retry, {state.data.jobs.dead} failed permanently.
+          succeeded, {state.data.jobs.retrying} will retry, {state.data.jobs.dead} failed permanently. Sent{" "}
+          {state.data.eventsDelivered} events to the Claims System.
         </Alert>
       )}
     </form>

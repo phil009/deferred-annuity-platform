@@ -22,17 +22,20 @@ In each project:
 
 Create a project for this repository with the Next.js preset, then set these variables for **Production** and **Preview**, with different values in each.
 
-| Variable                               | Type   | Value                                                                      |
-| -------------------------------------- | ------ | -------------------------------------------------------------------------- |
-| `APP_URL`                              | Config | The environment's `https://` address                                       |
-| `NEXT_PUBLIC_SUPABASE_URL`             | Config | From Supabase                                                              |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Config | From Supabase                                                              |
-| `DATABASE_CA_CERT`                     | Config | The whole certificate file from step 1                                     |
-| `FEATURE_INCOME_ESCALATION`            | Config | `true` or `false`                                                          |
-| `DATABASE_URL`                         | Secret | Transaction pooler address, port 6543, with no `?sslmode=`                 |
-| `SUPABASE_SECRET_KEY`                  | Secret | From Supabase                                                              |
-| `CRON_SECRET`                          | Secret | `openssl rand -hex 32`                                                     |
-| `NIN_HASH_SECRET`                      | Secret | `openssl rand -hex 32`. Never change it: stored hashes would stop matching |
+| Variable                               | Type   | Value                                                                                   |
+| -------------------------------------- | ------ | --------------------------------------------------------------------------------------- |
+| `APP_URL`                              | Config | The environment's `https://` address                                                    |
+| `NEXT_PUBLIC_SUPABASE_URL`             | Config | From Supabase                                                                           |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Config | From Supabase                                                                           |
+| `DATABASE_CA_CERT`                     | Config | The whole certificate file from step 1                                                  |
+| `FEATURE_INCOME_ESCALATION`            | Config | `true` or `false`                                                                       |
+| `DATABASE_URL`                         | Secret | Transaction pooler address, port 6543, with no `?sslmode=`                              |
+| `SUPABASE_SECRET_KEY`                  | Secret | From Supabase                                                                           |
+| `CRON_SECRET`                          | Secret | `openssl rand -hex 32`                                                                  |
+| `NIN_HASH_SECRET`                      | Secret | `openssl rand -hex 32`. Never change it: stored hashes would stop matching              |
+| `CLAIMS_WEBHOOK_URL`                   | Config | Optional. The Claims app's `/api/webhooks/annuity` address. Events wait until it is set |
+| `ANNUITY_WEBHOOK_SECRET`               | Secret | Optional. The same value as in the Claims app                                           |
+| `CLAIMS_API_SECRET`                    | Secret | Optional. The same value as in the Claims app, and different from the webhook secret    |
 
 `APP_URL` and the two `NEXT_PUBLIC_` variables are read during the build, so they must be Config. Secrets can't be read back by the build.
 

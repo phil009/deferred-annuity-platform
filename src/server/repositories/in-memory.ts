@@ -23,6 +23,13 @@ type StoredJob = JobSummary & { dedupeKey: string; lockedAt: Date | null; locked
  * mimicking a database transaction rollback. `clock` stands in for the database's
  * notion of "now" (used for updated-at timestamps), so tests can move time.
  */
+/** An outbox row, with the delivery bookkeeping the Prisma table also keeps. */
+export interface StoredEvent extends DomainEventRecord {
+  attempts: number;
+  nextAttemptAt: Date | null;
+  lockedUntil: Date | null;
+}
+
 export class InMemoryStore {
   clock: () => Date = () => new Date();
   users = new Map<string, AppUserRecord>();
@@ -45,7 +52,7 @@ export class InMemoryStore {
   payouts = new Map<string, PayoutRecord>();
   checks = new Map<string, ProofOfLifeRecord>();
   documents: (NewDocument & DocumentRecord)[] = [];
-  events: DomainEventRecord[] = [];
+  events: StoredEvent[] = [];
 
   snapshot() {
     return structuredClone({
@@ -756,12 +763,56 @@ function eventRepository(store: InMemoryStore): EventRepository {
       ) {
         throw new Error("unique constraint violated: one claim per policy");
       }
-      store.events.push({ ...event, id: randomUUID(), occurredAt: store.clock(), publishedAt: null });
+      store.events.push({
+        ...event,
+        id: randomUUID(),
+        occurredAt: store.clock(),
+        publishedAt: null,
+        failedAt: null,
+        lastError: null,
+        attempts: 0,
+        nextAttemptAt: null,
+        lockedUntil: null,
+      });
     },
     async listByPolicy(policyId) {
-      return store.events.filter((e) => e.policyId === policyId);
+      return store.events.filter((e) => e.policyId === policyId).map(eventRecord);
+    },
+    async claimUndelivered({ now, limit, holdUntil }) {
+      const due = store.events.filter(
+        (e) =>
+          !e.publishedAt &&
+          !e.failedAt &&
+          (!e.nextAttemptAt || e.nextAttemptAt <= now) &&
+          (!e.lockedUntil || e.lockedUntil <= now),
+      );
+      return due.slice(0, limit).map((e) => {
+        e.lockedUntil = holdUntil;
+        e.attempts++;
+        return { ...eventRecord(e), attempts: e.attempts };
+      });
+    },
+    async markDelivered(id, at) {
+      const e = undelivered(store, id);
+      if (e) Object.assign(e, { publishedAt: at, lockedUntil: null, nextAttemptAt: null, lastError: null });
+    },
+    async scheduleRetry(id, { retryAt, error }) {
+      const e = undelivered(store, id);
+      if (e) Object.assign(e, { nextAttemptAt: retryAt, lockedUntil: null, lastError: error });
+    },
+    async markRejected(id, { at, error }) {
+      const e = undelivered(store, id);
+      if (e) Object.assign(e, { failedAt: at, lockedUntil: null, nextAttemptAt: null, lastError: error });
     },
   };
+}
+
+const undelivered = (store: InMemoryStore, id: string) => store.events.find((e) => e.id === id && !e.publishedAt);
+
+/** A copy without the delivery bookkeeping, as the Prisma repository returns it. */
+function eventRecord(e: StoredEvent): DomainEventRecord {
+  const { id, type, policyId, payload, occurredAt, publishedAt, failedAt, lastError } = structuredClone(e);
+  return { id, type, policyId, payload, occurredAt, publishedAt, failedAt, lastError };
 }
 
 export function inMemoryRepositories(store: InMemoryStore): Repositories {

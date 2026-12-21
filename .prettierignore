@@ -7,3 +7,6 @@ prisma/migrations
 supabase/.temp
 playwright-report
 test-results
+# Copies of the Claims System's files, compared byte for byte with the originals
+src/server/integrations/claims/fixtures/claims-event-schema.ts
+src/server/integrations/claims/fixtures/claims-examples.ts
