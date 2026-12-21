@@ -1,6 +1,6 @@
 # LifeCore Annuities
 
-[![CI and deploy](https://github.com/phil009/deferred-annuity-platform/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/phil009/deferred-annuity-platform/actions/workflows/deploy.yml)
+[![CI](https://github.com/phil009/deferred-annuity-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/phil009/deferred-annuity-platform/actions/workflows/ci.yml)
 
 A deferred annuity platform. Customers save now, at a guaranteed rate, and receive a monthly income for life from a date they choose.
 
@@ -107,15 +107,17 @@ Integration and end-to-end tests need the local setup above and write to that da
 
 ## CI/CD
 
-| Event          | What happens                                                                                                               |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Pull request   | Lint, formatting, types, unit tests, dependency audit and build; then integration and end-to-end tests on a fresh database |
-| Push to `dev`  | The same checks, then deploy to staging                                                                                    |
-| Push to `main` | The same checks, then deploy to production                                                                                 |
+| Event                    | What happens                                                                                                               |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| Pull request             | Lint, formatting, types, unit tests, dependency audit and build; then integration and end-to-end tests on a fresh database |
+| Merge to `main`          | Vercel builds and deploys it to production                                                                                 |
+| Push to any other branch | Nothing is deployed                                                                                                        |
 
-A deployment builds, migrates the database, uploads, and runs a smoke test. Only then does it receive traffic, so a failed check leaves the previous version live. Migrations run while the old code is still serving, so each one must work with both versions.
+Branch protection requires both CI checks before a pull request can merge, so only code that passed them reaches
+`main`. Vercel does not migrate the database: a change that adds a migration is applied with
+`pnpm db:deploy:hosted` before it is merged, so each migration must also work with the code already live.
 
-Third-party actions are pinned to a commit. Setup, rollback and first-time production steps are in [docs/deployment.md](docs/deployment.md).
+Third-party actions are pinned to a commit. Setup, rollback and first-time steps are in [docs/deployment.md](docs/deployment.md).
 
 ### Feature flag
 
