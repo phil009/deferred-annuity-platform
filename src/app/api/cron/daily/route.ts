@@ -3,7 +3,7 @@ import { connection, NextResponse } from "next/server";
 import { services } from "@/server/container";
 import { env } from "@/server/env";
 import { errorResponse } from "@/server/http/handler";
-import { isAuthorizedCron } from "@/server/http/cron-auth";
+import { isAuthorizedBearer } from "@/server/http/bearer-auth";
 
 /** Gives the daily run time to work through its batch. */
 export const maxDuration = 60;
@@ -14,7 +14,7 @@ export const maxDuration = 60;
  */
 export async function GET(request: Request) {
   await connection();
-  if (!isAuthorizedCron(request.headers.get("authorization"), env().CRON_SECRET)) {
+  if (!isAuthorizedBearer(request.headers.get("authorization"), env().CRON_SECRET)) {
     return NextResponse.json({ error: { code: "UNAUTHENTICATED", message: "Not authorized." } }, { status: 401 });
   }
   try {

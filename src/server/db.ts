@@ -1,13 +1,18 @@
 import "server-only";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/generated/prisma/client";
+import { databaseTls } from "./database-connection";
 import { env } from "./env";
 
 // One client per server process; reused across hot reloads in development.
 const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
 
 function createClient(): PrismaClient {
-  const adapter = new PrismaPg({ connectionString: env().DATABASE_URL });
+  const { DATABASE_URL, DATABASE_CA_CERT } = env();
+  const adapter = new PrismaPg({
+    connectionString: DATABASE_URL,
+    ssl: databaseTls(DATABASE_URL, DATABASE_CA_CERT),
+  });
   return new PrismaClient({ adapter });
 }
 

@@ -1,36 +1,145 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# LifeCore Annuities
 
-## Getting Started
+[![CI and deploy](https://github.com/phil009/deferred-annuity-platform/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/phil009/deferred-annuity-platform/actions/workflows/deploy.yml)
 
-First, run the development server:
+A deferred annuity platform. Customers save now, at a guaranteed rate, and receive a monthly income for life from a date they choose.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+LifeCore is a fictional company and this is a portfolio project. Payments, bank transfers and identity checks use mock providers, so no real money or identity data is involved.
+
+**Design:** [architecture, customer journey and data model on FigJam](https://www.figma.com/board/duCre2mhKLOcKywLQ63lld)
+
+## What it does
+
+| Who                | Can                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------ |
+| Visitor            | Get a quote without an account                                                                   |
+| Customer           | Buy a policy, follow its growth, pay a failed contribution, upload proof of life, receive income |
+| Operations officer | Find policies, review proof of life, report a death, read the audit trail                        |
+| Admin              | Manage roles and run the daily jobs by hand                                                      |
+
+A daily job collects contributions, starts and pays incomes, asks for proof of life every six months, and pauses income when none arrives.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Quoted
+    Quoted --> PendingPayment
+    PendingPayment --> Accumulating: first payment
+    Accumulating --> PayoutActive: income date
+    PayoutActive --> PayoutSuspended: no proof of life
+    PayoutSuspended --> PayoutActive: proof approved
+    PayoutActive --> Terminated: death reported
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+A policy can be terminated from any earlier state, not only the one drawn.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Architecture
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Next.js 16 (App Router) and strict TypeScript, PostgreSQL with Prisma, Supabase Auth and Storage, Tailwind, hosted on Vercel.
 
-## Learn More
+```mermaid
+flowchart TD
+    ui["Pages, forms and API routes<br/>src/app, src/server/actions"] --> services
+    cron["Vercel Cron, daily"] --> services
+    services["Services: permissions, steps, transactions<br/>src/server/services"] --> domain["Domain: rules and arithmetic, no I/O<br/>src/domain"]
+    services --> adapters["Repositories and gateways<br/>src/server/repositories, payments, documents, kyc"]
+    adapters --> db[("PostgreSQL")]
+    adapters --> storage[("Private file storage")]
+    adapters --> mocks["Mock payment, bank and identity providers"]
+```
 
-To learn more about Next.js, take a look at the following resources:
+- **The domain is pure.** Pricing, schedules and status rules take dates and amounts and return results, so they are tested without a database.
+- **Services receive their dependencies.** [container.ts](src/server/container.ts) is the only file that chooses real implementations. Replacing a mock provider means changing that file and adding an adapter.
+- **Money is integer kobo, rates are basis points**, and calendar dates are worked out in Lagos time.
+- **Work is queued in Postgres.** Workers claim jobs with `FOR UPDATE SKIP LOCKED`, so runs can overlap safely.
+- **Claims belong to another system.** Reporting a death saves a `ClaimRaised` event in the same transaction (a transactional outbox). A sender then delivers it to the separate LifeCore Claims app, and keeps retrying with growing waits until it is accepted. Claims calls back for the names on the policy. Contract tests check our events against the validator Claims runs.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+### Never paying twice
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+A payout may be retried after a crash, a lost reply or a duplicate cron call. Four independent guards keep it to one transfer:
 
-## Deploy on Vercel
+1. A unique constraint allows one payout per policy and month.
+2. A job's dedupe key stops the same payout being queued twice.
+3. Only one worker can move a payout from `PENDING` to `PROCESSING`.
+4. The bank receives an idempotency key. If the outcome is unknown, the retry reuses the same key; only a definite failure gets a new one.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+[jobs.test.ts](tests/integration/jobs.test.ts) proves this against real Postgres, with overlapping runs and ten workers competing for one payout.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Run it locally
+
+You need Node.js 22 or later, pnpm and Docker.
+
+```bash
+pnpm install
+pnpm supabase:start   # Postgres, Auth and Storage in Docker
+pnpm env:local        # creates .env with local keys and generated secrets
+pnpm db:deploy        # applies the migrations
+pnpm db:seed          # adds demo customers and staff
+pnpm dev              # http://127.0.0.1:3000
+```
+
+Every demo account uses the password in `SEED_USER_PASSWORD` in your `.env`.
+
+| Account                         | Shows                                               |
+| ------------------------------- | --------------------------------------------------- |
+| `adaeze.nwosu@mail.example`     | A new customer, ready to buy                        |
+| `emeka.adeyemi@mail.example`    | Saving, with one missed and one failed contribution |
+| `ibrahim.musa@mail.example`     | Receiving income, with proof of life due            |
+| `grace.etim@mail.example`       | Income paused for missing proof of life             |
+| `ngozi.okafor@lifecore.example` | Operations officer                                  |
+| `admin@lifecore.example`        | Admin                                               |
+
+**To see the main flow:** upload a photo as Grace, approve it as Ngozi, then run the daily jobs as the admin. Grace is paid every month that was held.
+
+## Tests
+
+| Kind        | Runs against                   | Covers                                                       | Command                       |
+| ----------- | ------------------------------ | ------------------------------------------------------------ | ----------------------------- |
+| Unit        | Nothing external               | Pricing, schedules, status rules, permissions, every service | `pnpm test`                   |
+| Integration | Postgres and Supabase          | Locking, constraints, row-level security, signed URLs        | `pnpm test:integration`       |
+| End-to-end  | A production build in Chromium | Buying, income, proof of life, operations, access control    | `pnpm build && pnpm test:e2e` |
+
+- Most tests are unit tests, because most of the risk is in the rules. Services run against an in-memory repository that rolls back like a real transaction.
+- Anything that depends on concurrency or on the database refusing something is tested on real Postgres. A fake can't prove it.
+- The pricing engine is checked against textbook values and separately derived formulas, not its own earlier output.
+
+Integration and end-to-end tests need the local setup above and write to that database.
+
+## CI/CD
+
+| Event          | What happens                                                                                                               |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Pull request   | Lint, formatting, types, unit tests, dependency audit and build; then integration and end-to-end tests on a fresh database |
+| Push to `dev`  | The same checks, then deploy to staging                                                                                    |
+| Push to `main` | The same checks, then deploy to production                                                                                 |
+
+A deployment builds, migrates the database, uploads, and runs a smoke test. Only then does it receive traffic, so a failed check leaves the previous version live. Migrations run while the old code is still serving, so each one must work with both versions.
+
+Third-party actions are pinned to a commit. Setup, rollback and first-time production steps are in [docs/deployment.md](docs/deployment.md).
+
+### Feature flag
+
+`FEATURE_INCOME_ESCALATION` adds an income that rises 3% or 5% a year to quotes and purchases. It is off by default and read by the server at runtime. The server enforces it as well as hiding the option.
+
+## Security decisions
+
+| Decision                                                                                             | Why                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Services check permission and ownership on every call                                                | Hiding a page or button is not access control. The redirect in `proxy.ts` is only a convenience.                                                                    |
+| Roles live in our `users` table, not the login token                                                 | Users can edit part of their own token's profile data.                                                                                                              |
+| Row-level security is on for every table, with no policies                                           | Supabase exposes tables over HTTP. The browser's key can read nothing; all access goes through the server.                                                          |
+| The audit log and status history are append-only, enforced by database triggers                      | Application code can't quietly rewrite history. Audit entries hold no names or contact details, since they can't be erased.                                         |
+| The national ID number is stored as a keyed hash plus its last four digits                           | Matching still works, and a leaked table doesn't reveal the numbers.                                                                                                |
+| Only payment tokens are stored                                                                       | Card and account numbers never reach our database.                                                                                                                  |
+| Evidence files are private, opened by links that last 60 seconds                                     | Uploads are limited to 4 MB and identified by content, not by file name.                                                                                            |
+| Database connections off the local machine need a verified certificate                               | The Postgres driver otherwise connects unencrypted without warning.                                                                                                 |
+| Events sent to the Claims System are signed with a timestamp, and its lookup uses a different secret | Claims can tell our events from forgeries and refuses old ones. The lookup answers only for policies that raised a claim, leaves out phone numbers, and is audited. |
+| The cron route needs a secret, compared in constant time                                             | With no secret configured it refuses everyone.                                                                                                                      |
+| Security headers include a Content-Security-Policy                                                   | It allows inline scripts, which Next.js needs for prerendered pages. Third-party scripts and framing are blocked.                                                   |
+
+## Known limits
+
+- The income calculation uses a published illustrative mortality table and is not actuarial advice.
+- Notifications appear in the app only; no email is sent.
+- One officer can end a policy alone. A real insurer would probably require a second approval.
+- The daily run handles up to 200 jobs in 60 seconds. The rest wait for the next run.

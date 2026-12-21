@@ -5,6 +5,9 @@ import { mockKycVerifier, ninHasher } from "./kyc/kyc-verifier";
 import { MockPaymentGateway } from "./payments/mock-payment-gateway";
 import { MockPayoutGateway } from "./payments/mock-payout-gateway";
 import { prismaUnitOfWork } from "./repositories/prisma-unit-of-work";
+import { createHttpClaimsWebhook } from "./integrations/claims/claims-webhook";
+import { createEventDelivery } from "./integrations/claims/event-delivery";
+import { createClaimsDirectory } from "./integrations/claims/policy-directory";
 import { createDailyRun } from "./jobs/daily-run";
 import { createAuthService } from "./services/auth-service";
 import { createContributionService } from "./services/contribution-service";
@@ -46,6 +49,14 @@ const purchase = createPurchaseService({
 const contributions = createContributionService({ uow: prismaUnitOfWork, clock, payments });
 const payouts = createPayoutService({ uow: prismaUnitOfWork, clock, gateway: new MockPayoutGateway() });
 const proofOfLife = createProofOfLifeService({ uow: prismaUnitOfWork, clock, storage: supabaseDocumentStorage });
+const eventDelivery = createEventDelivery({
+  uow: prismaUnitOfWork,
+  clock,
+  webhook: () => {
+    const { CLAIMS_WEBHOOK_URL: url, ANNUITY_WEBHOOK_SECRET: secret } = env();
+    return url && secret ? createHttpClaimsWebhook({ url, secret }) : null;
+  },
+});
 
 export const services = {
   auth: createAuthService({ provider: supabaseAuthProvider, uow: prismaUnitOfWork }),
@@ -59,7 +70,17 @@ export const services = {
   contributions,
   payouts,
   proofOfLife,
-  dailyRun: createDailyRun({ uow: prismaUnitOfWork, clock, contributions, purchase, payouts, proofOfLife }),
+  eventDelivery,
+  claimsDirectory: createClaimsDirectory({ uow: prismaUnitOfWork }),
+  dailyRun: createDailyRun({
+    uow: prismaUnitOfWork,
+    clock,
+    contributions,
+    purchase,
+    payouts,
+    proofOfLife,
+    events: eventDelivery,
+  }),
 };
 
 export { features };

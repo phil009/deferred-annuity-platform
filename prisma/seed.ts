@@ -21,6 +21,7 @@ import { monthlyDueDates } from "../src/domain/contributions/schedule";
 import { payoutKey, payoutsDue } from "../src/domain/payouts/schedule";
 import { CHECK_INTERVAL_MONTHS, GRACE_DAYS } from "../src/domain/proof-of-life/schedule";
 import { MOCK_PAYOUT_ACCOUNTS } from "../src/server/payments/mock-tokens";
+import { databaseTls, isLocalDatabase } from "../src/server/database-connection";
 import { PrismaClient, type Prisma, type Role } from "../src/generated/prisma/client";
 
 function required(name: string): string {
@@ -29,11 +30,18 @@ function required(name: string): string {
   return v;
 }
 
-if (process.env.VERCEL_ENV === "production") {
-  throw new Error("Refusing to seed a production environment.");
+const databaseUrl = required("DATABASE_URL");
+// The demo accounts share one password and include an admin, so they must never reach production.
+if (!isLocalDatabase(databaseUrl) && process.env.SEED_TARGET !== "staging") {
+  throw new Error("Refusing to seed a hosted database. For staging only, set SEED_TARGET=staging.");
 }
 
-const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: required("DATABASE_URL") }) });
+const prisma = new PrismaClient({
+  adapter: new PrismaPg({
+    connectionString: databaseUrl,
+    ssl: databaseTls(databaseUrl, process.env.DATABASE_CA_CERT),
+  }),
+});
 const supabase = createClient(required("NEXT_PUBLIC_SUPABASE_URL"), required("SUPABASE_SECRET_KEY"), {
   auth: { autoRefreshToken: false, persistSession: false },
 });

@@ -428,7 +428,16 @@ model DomainEvent {
   aggregateId   String    @map("aggregate_id")
   payload       Json
   occurredAt    DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  /// When the Claims System accepted it.
   publishedAt   DateTime? @map("published_at") @db.Timestamptz(3)
+  /// Delivery attempts so far, including one in progress.
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime? @map("next_attempt_at") @db.Timestamptz(3)
+  /// A sender holds the event until then, so two senders do not send it at the same moment.
+  lockedUntil   DateTime? @map("locked_until") @db.Timestamptz(3)
+  lastError     String?   @map("last_error")
+  /// When the Claims System refused it as invalid. It is not sent again: a developer must look.
+  failedAt      DateTime? @map("failed_at") @db.Timestamptz(3)
 
   @@index([publishedAt])
   @@index([aggregateType, aggregateId])
